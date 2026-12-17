@@ -6,7 +6,7 @@
 // an installed package. The host imports it from agent/node_modules.
 import { execSync } from "node:child_process";
 import { build, transformSync } from "esbuild";
-import { cpSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -42,7 +42,16 @@ const dropFile = (name) =>
 function prune(dir) {
 	for (const name of readdirSync(dir)) {
 		const path = join(dir, name);
-		if (statSync(path).isDirectory()) {
+		// npm links .bin entries to the package's bin (pi -> dist/bundle/cli.js, dropped above),
+		// so those symlinks dangle by now. lstat: never follow links, never minify them.
+		let st;
+		try {
+			st = lstatSync(path);
+		} catch {
+			continue;
+		}
+		if (st.isSymbolicLink()) continue;
+		if (st.isDirectory()) {
 			if (dropDirs.has(name)) rmSync(path, { recursive: true, force: true });
 			else prune(path);
 		} else if (dropFile(name)) {
@@ -64,7 +73,16 @@ let after = 0;
 function minify(dir) {
 	for (const name of readdirSync(dir)) {
 		const path = join(dir, name);
-		if (statSync(path).isDirectory()) {
+		// npm links .bin entries to the package's bin (pi -> dist/bundle/cli.js, dropped above),
+		// so those symlinks dangle by now. lstat: never follow links, never minify them.
+		let st;
+		try {
+			st = lstatSync(path);
+		} catch {
+			continue;
+		}
+		if (st.isSymbolicLink()) continue;
+		if (st.isDirectory()) {
 			minify(path);
 			continue;
 		}
