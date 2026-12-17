@@ -12,6 +12,8 @@ const _id = <String, String>{
   'Chats': 'Chat',
   'Projects': 'Proyek',
   'Skills': 'Skill',
+  'Subagents': 'Subagen',
+  'Helper agents on their own model and thinking level': 'Agen bantu dengan model dan level berpikir sendiri',
   'Home': 'Beranda',
   'New chat': 'Chat baru',
   'Recent': 'Terbaru',

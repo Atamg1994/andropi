@@ -16,6 +16,7 @@ import 'mesh.dart';
 import 'network_screen.dart';
 import 'settings_screen.dart';
 import 'skills_screen.dart';
+import 'subagents_screen.dart';
 import 'tasks_screen.dart';
 import 'templates_screen.dart';
 import 'theme.dart';
@@ -192,6 +193,13 @@ class _SettingsHubState extends State<SettingsHub> {
                     title: tr('Skills'),
                     subtitle: skillCount == null ? 'Instructions the agent loads on demand' : '$skillCount installed',
                     onTap: () => _open(SkillsScreen(agent: agent)),
+                  ),
+                  SettingsRow(
+                    icon: LucideIcons.gitBranch,
+                    color: const Color(0xFF8B5CF6),
+                    title: tr('Subagents'),
+                    subtitle: tr('Helper agents on their own model and thinking level'),
+                    onTap: () => _open(SubagentsScreen(agent: agent)),
                   ),
                 ],
               ),

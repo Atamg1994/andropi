@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import 'agent_client.dart';
+import 'agents.dart';
 
 // ---------------------------------------------------------------------------
 // Models for the host's workbench commands (see agent/src/host.ts).
@@ -411,6 +412,16 @@ class Features extends ChangeNotifier {
     {'name': name, 'description': description, 'body': body, 'argumentHint': ?argumentHint},
   );
   Future<void> deleteTemplate(String name) => client.call('template_delete', {'name': name});
+
+  // Subagents -------------------------------------------------------------------
+  Future<AgentsSnapshot> agents() async => AgentsSnapshot(_m(await client.call('agents')));
+  Future<void> saveAgent(AgentDraft draft) => client.call('agent_save', draft.toJson());
+  Future<void> deleteAgent(String path) => client.call('agent_delete', {'path': path});
+  Future<void> restoreAgents() => client.call('agents_restore');
+  Future<List<String>> subagentLog({int lines = 200}) async {
+    final r = _m(await client.call('subagent_log', {'lines': lines}));
+    return ((r['lines'] as List?) ?? const []).cast<String>();
+  }
   Future<List<SlashCommand>> slashCommands() async {
     final r = _m(await client.call('slash_commands'));
     return [
