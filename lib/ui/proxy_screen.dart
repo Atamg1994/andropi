@@ -221,7 +221,7 @@ class _ProxyScreenState extends State<ProxyScreen> {
                     child: SurfaceCard(
                       child: Text(
                         'No custom endpoints yet. Add any server that speaks an OpenAI-compatible API — '
-                        'the local proxy (http://127.0.0.1:$apiPort/v1), Ollama, LM Studio, vLLM or your own gateway. '
+                        'the local proxy (http://127.0.0.1:$_apiPort/v1), Ollama, LM Studio, vLLM or your own gateway. '
                         'Models of a saved endpoint appear in the model picker immediately.',
                         style: text.bodySmall,
                       ),
