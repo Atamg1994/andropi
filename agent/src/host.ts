@@ -12,7 +12,9 @@
  * stdout is reserved for protocol records; logs go to stderr.
  */
 
+import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -367,6 +369,70 @@ async function providers() {
 }
 
 /** pi reloads models.json itself; rebuild the idle chat so it sees the providers. */
+/**
+ * Local services the panel owns: the control panel, the ECPA web UI and the
+ * OpenAI-compatible API the models go through. All three listen on loopback,
+ * so a plain TCP connect is enough to say whether they are up.
+ */
+function probePort(port: number, timeout = 600): Promise<boolean> {
+	return new Promise((resolve) => {
+		const socket = connect({ host: "127.0.0.1", port });
+		const done = (up: boolean) => {
+			socket.destroy();
+			resolve(up);
+		};
+		socket.setTimeout(timeout);
+		socket.once("connect", () => done(true));
+		socket.once("timeout", () => done(false));
+		socket.once("error", () => done(false));
+	});
+}
+
+/** Runs a command in the agent's shell (the container when one is enabled). */
+function shellRun(command: string, timeout = 30000): Promise<{ ok: boolean; output: string }> {
+	return new Promise((resolve) => {
+		const shell = settingsManager.getShellPath() ?? "/system/bin/sh";
+		let output = "";
+		let child: ReturnType<typeof spawn>;
+		try {
+			child = spawn(shell, ["-c", command], { stdio: ["ignore", "pipe", "pipe"], env: process.env });
+		} catch (e) {
+			resolve({ ok: false, output: String((e as Error)?.message ?? e) });
+			return;
+		}
+		const timer = setTimeout(() => child.kill(), timeout);
+		child.stdout?.on("data", (d) => (output += String(d)));
+		child.stderr?.on("data", (d) => (output += String(d)));
+		child.once("error", (e) => {
+			clearTimeout(timer);
+			resolve({ ok: false, output: String(e?.message ?? e) });
+		});
+		child.once("close", (code) => {
+			clearTimeout(timer);
+			resolve({ ok: code === 0, output: output.trim().slice(-4000) });
+		});
+	});
+}
+
+async function proxyStatus() {
+	const [panel, ecpa, api] = await Promise.all([probePort(8720), probePort(9317), probePort(8317)]);
+	const box = container.status(settingsManager.getShellPath());
+	let installed = false;
+	if (box.installed) {
+		const r = await shellRun("test -f /opt/cpanel/panel.py && echo yes || echo no", 20000);
+		installed = r.output.includes("yes");
+	}
+	return {
+		panel,
+		ecpa,
+		api,
+		ports: { panel: 8720, ecpa: 9317, api: 8317 },
+		apiUrl: "http://127.0.0.1:8317/v1",
+		container: box,
+		installed,
+	};
+}
+
 async function reloadCustomProviders() {
 	await modelRuntime.refresh({ allowNetwork: false });
 	if (session && !session.isStreaming) await reopenSession().catch(() => {});
@@ -791,6 +857,19 @@ async function handle(cmd: Command): Promise<unknown> {
 			return restoreBackup(cmd.path);
 
 		// Linux container (container.ts).
+		// Control panel and the ECPA proxy it (with the checkpoint cleaner) owns.
+		case "proxy_status":
+			return proxyStatus();
+		case "proxy_start": {
+			const box = container.status(settingsManager.getShellPath());
+			if (!box.installed) throw new Error("Linux container is not installed");
+			const r = await shellRun("sh /opt/cpanel/boot.sh 2>&1 | tail -20", 60000);
+			return { ...(await proxyStatus()), output: r.output };
+		}
+		case "proxy_stop": {
+			const r = await shellRun("sh /usr/local/bin/cp-stop 2>&1; sh /usr/local/bin/ecpa-stop 2>&1", 60000);
+			return { ...(await proxyStatus()), output: r.output };
+		}
 		case "container_status":
 			return container.status(settingsManager.getShellPath());
 		case "container_install": {

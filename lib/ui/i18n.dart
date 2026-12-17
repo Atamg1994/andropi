@@ -13,6 +13,8 @@ const _id = <String, String>{
   'Projects': 'Proyek',
   'Skills': 'Skill',
   'Subagents': 'Subagen',
+  'APIs & proxy': 'API & proxy',
+  'Custom endpoints, the panel and the ECPA proxy': 'Endpoint kustom, panel, dan proxy ECPA',
   'Helper agents on their own model and thinking level': 'Agen bantu dengan model dan level berpikir sendiri',
   'Home': 'Beranda',
   'New chat': 'Chat baru',

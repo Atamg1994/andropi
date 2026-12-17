@@ -15,6 +15,7 @@ import 'mcp_screen.dart';
 import 'mesh.dart';
 import 'network_screen.dart';
 import 'settings_screen.dart';
+import 'proxy_screen.dart';
 import 'skills_screen.dart';
 import 'subagents_screen.dart';
 import 'tasks_screen.dart';
@@ -193,6 +194,13 @@ class _SettingsHubState extends State<SettingsHub> {
                     title: tr('Skills'),
                     subtitle: skillCount == null ? 'Instructions the agent loads on demand' : '$skillCount installed',
                     onTap: () => _open(SkillsScreen(agent: agent)),
+                  ),
+                  SettingsRow(
+                    icon: LucideIcons.plug,
+                    color: const Color(0xFF06B6D4),
+                    title: tr('APIs & proxy'),
+                    subtitle: tr('Custom endpoints, the panel and the ECPA proxy'),
+                    onTap: () => _open(ProxyScreen(agent: agent)),
                   ),
                   SettingsRow(
                     icon: LucideIcons.gitBranch,

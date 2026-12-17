@@ -422,6 +422,13 @@ class Features extends ChangeNotifier {
     final r = _m(await client.call('subagent_log', {'lines': lines}));
     return ((r['lines'] as List?) ?? const []).cast<String>();
   }
+  // Panel and proxy --------------------------------------------------------------
+  /// Which local services answer right now: the control panel, the ECPA web UI
+  /// and the API the models go through, plus whether the panel is installed.
+  Future<Map<String, dynamic>> proxyStatus() async => _m(await client.call('proxy_status'));
+  Future<Map<String, dynamic>> proxyStart() async => _m(await client.call('proxy_start'));
+  Future<Map<String, dynamic>> proxyStop() async => _m(await client.call('proxy_stop'));
+
   Future<List<SlashCommand>> slashCommands() async {
     final r = _m(await client.call('slash_commands'));
     return [
