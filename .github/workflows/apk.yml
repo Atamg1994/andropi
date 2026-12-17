@@ -61,6 +61,26 @@ jobs:
       - name: Flutter deps
         run: flutter pub get
 
+      # A stable release key, so an APK from a later run installs over an earlier one.
+      # Without the secrets the build still works and falls back to the debug key.
+      - name: Signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROPI_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROPI_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "No signing secrets: release build falls back to the debug key"
+            exit 0
+          fi
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$GITHUB_WORKSPACE/android/andropi-release.p12"
+          cat > "$GITHUB_WORKSPACE/android/key.properties" <<EOF
+          storeFile=$GITHUB_WORKSPACE/android/andropi-release.p12
+          storePassword=$KEYSTORE_PASSWORD
+          keyAlias=andropi
+          keyPassword=$KEYSTORE_PASSWORD
+          EOF
+          echo "Signing with the repository key"
+
       - name: Build APK (flavor full, arm64)
         run: flutter build apk --flavor full --release --split-per-abi --target-platform android-arm64
 
