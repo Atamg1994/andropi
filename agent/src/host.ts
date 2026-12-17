@@ -37,6 +37,7 @@ import { installLenientTools } from "./lenient.js";
 import { Mcp } from "./mcp.js";
 import { type RunSession, Runner } from "./runs.js";
 import { Skills } from "./skills.js";
+import { Subagents } from "./subagents.js";
 import { webTools } from "./web.js";
 import {
 	collectFiles,
@@ -53,7 +54,7 @@ import {
 
 type Command = { id?: number; type: string; [key: string]: any };
 
-/** Built-in and app tools; MCP tools are added per session. This is the *active* set. */
+/** Built-in and app tools. Extension tools (subagent, ...) and MCP tools are added per session. */
 const TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls", "web_search", "web_fetch"];
 
 const agentDir = getAgentDir();
@@ -70,6 +71,7 @@ let templates: Templates;
 let checkpoints: Checkpoints;
 let runner: Runner;
 let mcp: Mcp;
+let subagents: Subagents;
 const customModels = new CustomModels(agentDir);
 const tunnels = new Tunnels();
 let unsubscribe: (() => void) | undefined;
@@ -157,9 +159,15 @@ async function buildSession(sessionManager: SessionManager, opts: { interactive:
 		settingsManager,
 		sessionManager,
 		resourceLoader,
-		tools: [...TOOLS, ...mcpTools.map((t) => t.name)],
+		// No `tools` allowlist here on purpose: pi filters the tool registry by that list
+		// before extensions get a chance to register their tools, which hides every
+		// extension tool (subagent, ...) from the model. The exact active set is applied
+		// below, once the extensions have loaded.
 		customTools: [...webTools(() => integrations.searchKeys()), ...mcpTools] as any,
 	});
+	// App tools + MCP + whatever the extensions registered.
+	const extensionTools = result.session.extensionRunner.getAllRegisteredTools().map((t) => t.definition.name);
+	result.session.setActiveToolsByName([...new Set([...TOOLS, ...mcpTools.map((t) => t.name), ...extensionTools])]);
 	// Some models send "None" or numbers-as-strings for tool arguments.
 	installLenientTools(result.session.agent);
 	return result;
@@ -179,7 +187,15 @@ async function openSession(sessionManager: SessionManager) {
 		onSessionEvent(event);
 	});
 	if (result.modelFallbackMessage) send({ type: "notice", message: result.modelFallbackMessage });
+	syncSubagentDefaults();
 	return state();
+}
+
+/** Subagents with no model/thinking of their own follow the chat's current ones. */
+function syncSubagentDefaults() {
+	const model = session?.model && session.model.provider !== "unknown" ? `${session.model.provider}/${session.model.id}` : "";
+	process.env.PI_SUBAGENT_MODEL = model;
+	process.env.PI_SUBAGENT_THINKING = session?.thinkingLevel && session.thinkingLevel !== "off" ? session.thinkingLevel : "";
 }
 
 /** Hooks on the active chat: model fallback and "done" notifications. */
@@ -486,10 +502,12 @@ async function handle(cmd: Command): Promise<unknown> {
 			const model = modelRuntime.getModel(cmd.provider, cmd.model);
 			if (!model) throw new Error(`Unknown model ${cmd.provider}/${cmd.model}`);
 			await s.setModel(model, { persist: true });
+			syncSubagentDefaults();
 			return state();
 		}
 		case "set_thinking":
 			s.setThinkingLevel(cmd.level, { persist: true });
+			syncSubagentDefaults();
 			return state();
 
 		case "login":
@@ -681,6 +699,34 @@ async function handle(cmd: Command): Promise<unknown> {
 		case "usage":
 			return usageSummary(join(agentDir, "sessions"), cmd.days ?? 30);
 
+		// Subagents (subagents.ts).
+		case "agents": {
+			const models = (await modelRuntime.getAvailable(cmd.provider)).map(modelInfo);
+			return {
+				agents: subagents.list(cwd),
+				dir: join(agentDir, "agents"),
+				providers: await providers(),
+				models,
+				// «Как в системе»: пустые model/thinking у агента = эти значения.
+				defaults: {
+					model: session?.model && session.model.provider !== "unknown" ? `${session.model.provider}/${session.model.id}` : null,
+					thinking: session?.thinkingLevel ?? null,
+					thinkingLevels: session?.getAvailableThinkingLevels() ?? [],
+				},
+				log: subagents.log(60),
+			};
+		}
+		case "agent_read":
+			return subagents.read(cwd, String(cmd.path ?? ""));
+		case "agent_save":
+			return subagents.save(cwd, cmd as any);
+		case "agent_delete":
+			return { agents: subagents.remove(cwd, String(cmd.path ?? "")) };
+		case "agents_restore":
+			return { agents: subagents.restore(cwd) };
+		case "subagent_log":
+			return subagents.log(cmd.lines ?? 200);
+
 		// Prompt templates: slash commands pi expands.
 		case "templates":
 			return templates.list();
@@ -839,8 +885,14 @@ async function main() {
 	installDohLookup();
 	integrations = new Integrations(agentDir, workspace);
 	guard.mode = integrations.settings.approvalMode ?? "ask_risky";
-	skills = new Skills(agentDir, join(fileURLToPath(new URL(".", import.meta.url)), "skills"), () => process.env.GITHUB_TOKEN);
+	const bundled = fileURLToPath(new URL(".", import.meta.url));
+	// Subagents spawn `pi -p`; point them at the bundle we ship instead of guessing.
+	const bundledCli = join(bundled, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "cli.js");
+	if (!process.env.PI_CLI_PATH && existsSync(bundledCli)) process.env.PI_CLI_PATH = bundledCli;
+	skills = new Skills(agentDir, join(bundled, "skills"), () => process.env.GITHUB_TOKEN);
 	skills.seed();
+	subagents = new Subagents(agentDir, join(bundled, "agents"), join(bundled, "extensions"), stateDir);
+	subagents.seed();
 	templates = new Templates(agentDir);
 	templates.seed(join(stateDir, "seeded-templates.json"));
 	checkpoints = new Checkpoints(join(stateDir, "checkpoints"));

@@ -122,6 +122,9 @@ await build({
 cpSync(join(stage, "package.json"), join(out, "package.json"));
 // Skills AndroPI ships with; the host seeds them into <agentDir>/skills.
 cpSync(join(here, "skills"), join(out, "skills"), { recursive: true });
+// Subagents: the extension itself plus the agent definitions the host seeds.
+cpSync(join(here, "extensions"), join(out, "extensions"), { recursive: true });
+cpSync(join(here, "agents"), join(out, "agents"), { recursive: true });
 cpSync(join(stage, "node_modules"), join(out, "node_modules"), { recursive: true });
 
 // 4. Ship as one archive: copying thousands of small files through
