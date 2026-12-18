@@ -193,7 +193,23 @@ object AgentRuntime {
 
     /** Unpacks assets/agent.zip into [dest] whenever assets/agent.stamp changes. */
     private fun extractAssets(context: Context, dest: File) {
-        val stamp = context.assets.open("agent.stamp").use { it.readBytes().decodeToString() }
+        unzipAsset(context, "agent.zip", "agent.stamp", dest)
+    }
+
+    /**
+     * Unpacks the bundled kit (panel, ECPA, commands, skills — no accounts and
+     * no keys) next to the home folder, so the container sees it at the same
+     * path. Re-unpacked whenever assets/kit.stamp changes.
+     */
+    @Synchronized
+    fun extractKit(context: Context): String {
+        val dest = File(File(context.filesDir, "home"), ".andropi-kit")
+        unzipAsset(context, "kit.zip", "kit.stamp", dest)
+        return dest.path
+    }
+
+    private fun unzipAsset(context: Context, assetName: String, stampAsset: String, dest: File) {
+        val stamp = context.assets.open(stampAsset).use { it.readBytes().decodeToString() }
         val current = File(dest, ".stamp")
         if (current.exists() && current.readText() == stamp) return
         // Unpack beside dest and swap, so a killed extraction never leaves a half tree.
@@ -201,7 +217,7 @@ object AgentRuntime {
         staging.deleteRecursively()
         staging.mkdirs()
         val root = staging.canonicalPath + File.separator
-        ZipInputStream(context.assets.open("agent.zip").buffered(256 * 1024)).use { zip ->
+        ZipInputStream(context.assets.open(assetName).buffered(256 * 1024)).use { zip ->
             val buf = ByteArray(64 * 1024)
             while (true) {
                 val entry = zip.nextEntry ?: break
@@ -223,7 +239,7 @@ object AgentRuntime {
         }
         File(staging, ".stamp").writeText(stamp)
         dest.deleteRecursively()
-        if (!staging.renameTo(dest)) throw IllegalStateException("could not install agent bundle")
+        if (!staging.renameTo(dest)) throw IllegalStateException("could not install $assetName")
     }
 
     /**

@@ -394,8 +394,13 @@ function probePort(port: number, timeout = 600): Promise<boolean> {
  * exist inside the container, so `/system/bin/sh` would always come up empty.
  */
 function proxyShell(): string {
-	const box = container.shellPath;
-	if (box && existsSync(box)) return box;
+	const candidates = [container.shellPath, join(agentDir, "bin", "box")];
+	for (const dir of (process.env.PATH ?? "").split(":")) if (dir) candidates.push(join(dir, "box"));
+	for (const file of candidates) {
+		try {
+			if (file && existsSync(file)) return file;
+		} catch {}
+	}
 	return settingsManager.getShellPath() ?? "/system/bin/sh";
 }
 
@@ -440,6 +445,57 @@ async function proxyStatus() {
 		apiUrl: "http://127.0.0.1:8317/v1",
 		container: box,
 		installed,
+		shell: proxyShell(),
+	};
+}
+
+/** Runs the panel's boot script the same way proxy_start does, with a usable reason when it can't. */
+async function proxyStart() {
+	const box = container.status(settingsManager.getShellPath());
+	if (!box.installed) {
+		return {
+			...(await proxyStatus()),
+			ok: false,
+			output: "This copy of the app has no Linux container yet. Install the container, then the kit.",
+		};
+	}
+	const has = await shellRun("test -f /opt/cpanel/boot.sh && echo yes || echo no", 20000);
+	if (!has.output.includes("yes")) {
+		return {
+			...(await proxyStatus()),
+			ok: false,
+			output: "The panel is not installed in this container. Press «Install kit» above to add it (panel + ECPA + skills).",
+		};
+	}
+	const r = await shellRun("sh /opt/cpanel/boot.sh 2>&1 | tail -30", 120000);
+	const after = await proxyStatus();
+	return {
+		...after,
+		ok: r.ok && after.panel,
+		output: r.output || (after.panel ? "Panel is up: http://127.0.0.1:8720/" : "boot.sh finished but nothing answers on 8720."),
+	};
+}
+
+/**
+ * Installs the bundled kit (control panel, ECPA proxy, commands, skills) inside
+ * this copy's container. [dir] is the unpacked folder the app put in the home
+ * directory — same path inside and outside the container.
+ */
+async function kitInstall(dir: string) {
+	const box = container.status(settingsManager.getShellPath());
+	if (!box.installed) throw new Error("Install the Linux container first");
+	const path = String(dir ?? "").trim();
+	if (!path) throw new Error("The kit was not unpacked");
+	// python3 is what the panel runs on; the container image ships without it.
+	const deps = box.distro === "alpine" ? "apk add --no-cache python3" : "apt-get update -qq && apt-get install -y --no-install-recommends python3";
+	const stage = await shellRun(`${deps} >/dev/null 2>&1; python3 -V 2>&1 || true`, 420000);
+	const run = await shellRun(`cd ${JSON.stringify(path)} && sh install.sh --yes --no-secrets 2>&1 | tail -60`, 420000);
+	const after = await proxyStatus();
+	return {
+		...(after),
+		ok: run.ok && after.installed,
+		python: stage.output,
+		output: run.output,
 	};
 }
 
@@ -924,16 +980,14 @@ async function handle(cmd: Command): Promise<unknown> {
 			return proxyStatus();
 		case "proxy_secrets":
 			return proxySecrets();
-		case "proxy_start": {
-			const box = container.status(settingsManager.getShellPath());
-			if (!box.installed) throw new Error("Linux container is not installed");
-			const r = await shellRun("sh /opt/cpanel/boot.sh 2>&1 | tail -20", 60000);
-			return { ...(await proxyStatus()), output: r.output };
-		}
+		case "proxy_start":
+			return proxyStart();
 		case "proxy_stop": {
 			const r = await shellRun("sh /usr/local/bin/cp-stop 2>&1; sh /usr/local/bin/ecpa-stop 2>&1", 60000);
-			return { ...(await proxyStatus()), output: r.output };
+			return { ...(await proxyStatus()), ok: true, output: r.output };
 		}
+		case "kit_install":
+			return kitInstall(String(cmd.dir ?? ""));
 		case "container_status":
 			return container.status(settingsManager.getShellPath());
 		case "container_install": {

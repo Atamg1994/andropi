@@ -104,6 +104,39 @@ class _ContainerScreenState extends State<ContainerScreen> {
     await widget.agent.refreshState();
   }
 
+  /// Installs the kit that ships inside the app: the control panel, the ECPA
+  /// proxy, the terminal commands, the agent skills and `/compact`.
+  Future<void> _installKit() async {
+    final done = await runWithLog<bool>(
+      context,
+      title: 'Installing the AndroPI kit',
+      task: (log, _) async {
+        log('Unpacking the kit from the app…');
+        final dir = await widget.agent.features.extractKit();
+        log('Kit at $dir');
+        log('Installing the panel, the ECPA proxy and the commands inside the container…');
+        final r = await widget.agent.features.kitInstall(dir);
+        for (final line in '${r['output'] ?? ''}'.split('\n')) {
+          if (line.trim().isNotEmpty) log(line);
+        }
+        log(
+          r['ok'] == true
+              ? 'Panel: http://127.0.0.1:8720/ · ECPA: http://127.0.0.1:9317/'
+              : 'The installer finished without a live panel.',
+        );
+        return r['ok'] == true;
+      },
+    );
+    if (mounted) {
+      await widget.agent.refreshState();
+      if (done == true) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Kit installed. Open «APIs & proxy» to start it and copy the keys.')),
+        );
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
@@ -214,6 +247,27 @@ class _ContainerScreenState extends State<ContainerScreen> {
                             ),
                           ),
                         ],
+                      ),
+                      const SectionLabel('AndroPI kit'),
+                      SurfaceCard(
+                        padding: const EdgeInsets.all(14),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Text(
+                              'Adds the control panel (http://127.0.0.1:8720/), the ECPA proxy with its web UI, the '
+                              'terminal commands and the agent skills — right inside this container. No accounts and no '
+                              'keys are bundled: sign in to ECPA and add your models yourself.',
+                              style: text.bodySmall,
+                            ),
+                            const SizedBox(height: 12),
+                            PrimaryButton(
+                              label: 'Install kit',
+                              icon: LucideIcons.download,
+                              onPressed: widget.agent.busy ? null : _installKit,
+                            ),
+                          ],
+                        ),
                       ),
                       const SectionLabel('Try'),
                       SurfaceCard(

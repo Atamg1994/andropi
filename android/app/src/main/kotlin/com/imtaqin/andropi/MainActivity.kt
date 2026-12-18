@@ -137,6 +137,18 @@ class MainActivity : FlutterFragmentActivity() {
                         }
                         result.success(null)
                     }
+                    // The bundled kit (panel, ECPA, commands, skills) unpacked into the home folder.
+                    // ~45 MB, so it runs off the UI thread and only when the user asks for it.
+                    "kitExtract" -> {
+                        Thread {
+                            try {
+                                val path = AgentRuntime.extractKit(applicationContext)
+                                runOnUiThread { result.success(path) }
+                            } catch (e: Exception) {
+                                runOnUiThread { result.error("kit_failed", e.message, null) }
+                            }
+                        }.start()
+                    }
                     "shareFile" -> {
                         val file = File(call.argument<String>("path")!!)
                         val uri = FileProvider.getUriForFile(this, "com.imtaqin.andropi.files", file)

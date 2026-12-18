@@ -79,6 +79,10 @@ class AgentClient {
   /// Opens the system page where the user grants "All files access".
   Future<void> requestStorageAccess() => _method.invokeMethod('requestStorageAccess');
 
+  /// Unpacks the kit bundled in the APK (panel, ECPA, skills — no accounts, no keys)
+  /// into the home folder; returns the path the container sees it at.
+  Future<String> extractKit() async => (await _method.invokeMethod<String>('kitExtract'))!;
+
   /// The environment the agent runs with (PATH, HOME, git/ssh setup).
   Future<Map<String, String>> environment() async =>
       (await _method.invokeMethod<Map>('environment'))!.cast<String, String>();

@@ -111,8 +111,9 @@ class _ProxyScreenState extends State<ProxyScreen> {
           for (final m in list) {'id': m['id'], 'name': m['name'] ?? m['id']},
         ],
       });
+      await agent.refreshProviders().catchError((_) {});
       if (mounted) {
-        setState(() => _note = 'ECPA proxy added with ${list.length} model${list.length == 1 ? '' : 's'}');
+        setState(() => _note = 'ECPA proxy added as an endpoint with ${list.length} model${list.length == 1 ? '' : 's'}');
       }
     } catch (e) {
       if (mounted) setState(() => _note = '$e');
@@ -218,7 +219,7 @@ class _ProxyScreenState extends State<ProxyScreen> {
                           children: [
                             Expanded(
                               child: OutlinedButton.icon(
-                                onPressed: _busy || !installed ? null : () => _run(true),
+                                onPressed: _busy || container?['installed'] != true ? null : () => _run(true),
                                 icon: const Icon(LucideIcons.play, size: 16),
                                 label: const Text('Start'),
                               ),
@@ -237,10 +238,12 @@ class _ProxyScreenState extends State<ProxyScreen> {
                           const SizedBox(height: 10),
                           Text(
                             container?['installed'] == true
-                                ? 'The container has no panel yet. Run the kit installer inside it (box), or start the panel from the terminal.'
+                                ? 'No panel in this container yet. Open «Linux container» → «Install kit» — it adds the panel, '
+                                    'the ECPA proxy and the commands right here, then Start works.'
                                 : 'The Linux container is not installed in this copy of the app. '
                                     'Services started elsewhere (for example by the kit in another space) '
-                                    'still show up here on the same ports.',
+                                    'still show up here on the same ports. Install the container, then the kit, to '
+                                    'start them from here.',
                             style: text.bodySmall?.copyWith(color: p.faint),
                           ),
                         ],
@@ -323,7 +326,7 @@ class _ProxyScreenState extends State<ProxyScreen> {
                             icon: LucideIcons.plug,
                             color: const Color(0xFF06B6D4),
                             title: c.name,
-                            subtitle: '${c.baseUrl} · ${c.modelIds.length} model${c.modelIds.length == 1 ? '' : 's'}'
+                            subtitle: '${c.id} · ${c.baseUrl} · ${c.modelIds.length} model${c.modelIds.length == 1 ? '' : 's'}'
                                 '${c.hasKey ? '' : ' · no key'}',
                             trailing: IconButton(
                               icon: const Icon(LucideIcons.pencil, size: 16),

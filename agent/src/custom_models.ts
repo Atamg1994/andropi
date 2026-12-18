@@ -59,6 +59,8 @@ export interface CustomProvider {
 	api: string;
 	hasKey: boolean;
 	images: boolean;
+	/** Made by the app (renamable/removable freely); false for entries the kit or a person wrote. */
+	owned: boolean;
 	models: CustomModel[];
 }
 
@@ -92,7 +94,7 @@ export class CustomModels {
 		writeFileSync(this.file, `${JSON.stringify(config, null, 2)}\n`, "utf8");
 	}
 
-	/** Every custom provider currently configured, sorted by name. */
+	/** Every endpoint models.json defines, ours or hand-written; sorted by name. */
 	list(): CustomProvider[] {
 		let config: ModelsJson;
 		try {
@@ -102,7 +104,6 @@ export class CustomModels {
 			return [];
 		}
 		return Object.entries(config.providers ?? {})
-			.filter(([id]) => id.startsWith(OWN_PREFIX))
 			.map(([id, entry]) => ({
 				id,
 				name: entry.name ?? id,
@@ -110,6 +111,7 @@ export class CustomModels {
 				api: entry.api ?? "openai-completions",
 				hasKey: !!entry.apiKey && entry.apiKey !== NO_KEY,
 				images: (entry.models ?? []).some((m) => (m.input ?? []).includes("image")),
+				owned: id.startsWith(OWN_PREFIX),
 				models: (entry.models ?? []).map((m) => ({ id: m.id, name: m.name ?? m.id })),
 			}))
 			.sort((a, b) => a.name.localeCompare(b.name));
@@ -154,15 +156,18 @@ export class CustomModels {
 		}
 
 		const config = this.read();
-		// An id round-tripped from the app stays stable, so edits replace instead of stack up.
-		const id = input.id?.startsWith(OWN_PREFIX) ? input.id : this.uniqueId(name);
+		// An id round-tripped from the app stays stable, so edits replace instead of stack up,
+		// and an entry the kit or a person wrote is edited in place rather than duplicated.
+		const existing = (config.providers ?? {})[String(input.id ?? "")];
+		const id = input.id && (input.id.startsWith(OWN_PREFIX) || existing) ? input.id : this.uniqueId(name);
 		// A literal key (pi also accepts `$NAME` and `!command`); without one the
 		// provider would resolve no auth and hide its models. The app is never shown
 		// a stored key, so a blank field on an edit keeps the saved one instead of
 		// quietly downgrading a keyed endpoint to NOT_KEY.
 		const given = String(input.apiKey ?? "").trim();
 		const apiKey = given || (config.providers ?? {})[id]?.apiKey || NO_KEY;
-		const entry: ProviderJson = { name, baseUrl, api, apiKey, models };
+		// Whatever else a hand-written entry carries (headers, compat, per-model limits) is kept.
+		const entry: ProviderJson = { ...(config.providers ?? {})[id], name, baseUrl, api, apiKey, models };
 		config.providers = { ...(config.providers ?? {}), [id]: entry };
 		this.write(config);
 		return {
@@ -172,13 +177,13 @@ export class CustomModels {
 			api,
 			hasKey: apiKey !== NO_KEY,
 			images: models.some((m) => (m.input ?? []).includes("image")),
+			owned: id.startsWith(OWN_PREFIX),
 			models: models.map((m) => ({ id: m.id, name: m.name ?? m.id })),
 		};
 	}
 
-	/** Drops one of our providers; other entries in the file are untouched. */
+	/** Drops one endpoint from models.json; other entries in the file are untouched. */
 	remove(providerId: string): boolean {
-		if (!providerId.startsWith(OWN_PREFIX)) return false;
 		const config = this.read();
 		const providers = config.providers;
 		if (!providers || !(providerId in providers)) return false;

@@ -430,6 +430,10 @@ class Features extends ChangeNotifier {
   Future<Map<String, dynamic>> proxyStop() async => _m(await client.call('proxy_stop'));
   /// The ECPA web password and the API key the local endpoint expects.
   Future<Map<String, dynamic>> proxySecrets() async => _m(await client.call('proxy_secrets'));
+  /// Unpacks the bundled kit into the home folder; returns the path to install from.
+  Future<String> extractKit() => client.extractKit();
+  /// Installs the bundled kit (panel, ECPA, commands, skills) inside the container.
+  Future<Map<String, dynamic>> kitInstall(String dir) async => _m(await client.call('kit_install', {'dir': dir}));
 
   Future<List<SlashCommand>> slashCommands() async {
     final r = _m(await client.call('slash_commands'));
