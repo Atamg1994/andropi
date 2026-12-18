@@ -336,6 +336,8 @@ class _CustomProviderSheetState extends State<_CustomProviderSheet> {
                           row: m,
                           onEdit: () => _editModel(m),
                           onDelete: () => setState(() => _models.remove(m)),
+                          onToggleImages: () => setState(() => m.images = !m.images),
+                          onToggleReasoning: () => setState(() => m.reasoning = !m.reasoning),
                         ),
                     ],
                   ),

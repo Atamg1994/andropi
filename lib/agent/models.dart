@@ -40,7 +40,7 @@ class CustomProviderInfo {
   bool get images => json['images'] == true;
   String? get apiKey => json['apiKey'] as String?;
   List<CustomModelInfo> get models =>
-      ((json['models'] as List?) ?? const []).map((m) => CustomModelInfo(m as Map)).toList();
+      ((json['models'] as List?) ?? const []).map((m) => CustomModelInfo((m as Map).cast<String, dynamic>())).toList();
   List<String> get modelIds => [for (final m in models) m.id].where((s) => s.isNotEmpty).toList();
 
   String get summary => hasKey ? 'API key · $baseUrl' : 'No key needed · $baseUrl';
