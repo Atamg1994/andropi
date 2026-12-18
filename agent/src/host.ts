@@ -12,7 +12,7 @@
  * stdout is reserved for protocol records; logs go to stderr.
  */
 
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { dirname, join } from "node:path";
@@ -449,7 +449,91 @@ async function proxyStatus() {
 	};
 }
 
-/** Runs the panel's boot script the same way proxy_start does, with a usable reason when it can't. */
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/** Waits until the panel answers on 8720; used after starting it inside a session. */
+async function waitPanel(seconds: number): Promise<boolean> {
+	for (let i = 0; i < seconds; i++) {
+		if (await probePort(8720, 1500)) return true;
+		await sleep(1000);
+	}
+	return false;
+}
+
+/**
+ * The panel runs in its own proot session. `box` starts proot with
+ * --kill-on-exit, so anything a short `box -c ...` command starts dies the
+ * moment that command returns — which is why starting the panel from one-shot
+ * commands never stayed up. Keeping one long-lived session open is what makes
+ * the panel (and the ECPA proxy beside it) survive, like a terminal tab does.
+ */
+let panelSession: ChildProcess | null = null;
+
+const PANEL_SESSION_SCRIPT = `
+log=/var/log/cpanel-start.log
+mkdir -p /var/log 2>/dev/null
+if ! curl -fsS -o /dev/null -m 2 http://127.0.0.1:9317/ 2>/dev/null; then
+  timeout 90 /usr/local/bin/ecpa-web >>"$log" 2>&1
+fi
+if ! curl -fsS -o /dev/null -m 2 http://127.0.0.1:8720/ 2>/dev/null; then
+  setsid nohup python3 /opt/cpanel/panel.py --port 8720 >>"$log" 2>&1 </dev/null &
+fi
+echo 0 >/opt/cpanel/boot.fails 2>/dev/null
+rm -f "$HOME/.pi/agent/no-autostart" 2>/dev/null
+# Stay open while the panel answers; the session is what keeps it alive.
+while :; do
+  sleep 30
+  curl -fsS -o /dev/null -m 2 http://127.0.0.1:8720/ 2>/dev/null || exit 0
+done
+`;
+
+/** Opens (or reuses) the long-lived session the panel lives in. */
+function spawnPanelSession(): boolean {
+	try {
+		if (panelSession && panelSession.exitCode === null && !panelSession.killed) return true;
+		const child = spawn(proxyShell(), ["-c", PANEL_SESSION_SCRIPT], {
+			stdio: "ignore",
+			env: process.env,
+			detached: true,
+		});
+		const clear = () => {
+			if (panelSession === child) panelSession = null;
+		};
+		child.once("exit", clear);
+		child.once("error", clear);
+		child.unref();
+		panelSession = child;
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/** Panel files live in the container; nothing to do until both it and the kit are there. */
+async function panelInstalled(): Promise<boolean> {
+	try {
+		if (!container.status(settingsManager.getShellPath()).installed) return false;
+		const has = await shellRun("test -f /opt/cpanel/panel.py && echo yes || echo no", 20000);
+		return has.output.includes("yes");
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * App-level autostart: the app keeps the panel's proot session itself, so the
+ * panel comes up on launch without a terminal tab being open. Silently does
+ * nothing before the Linux container and the kit exist.
+ */
+async function autoStartPanel() {
+	try {
+		if (await probePort(8720, 800)) return;
+		if (!(await panelInstalled())) return;
+		spawnPanelSession();
+	} catch {}
+}
+
+/** Starts the panel in its long-lived session and waits for it to answer. */
 async function proxyStart() {
 	const box = container.status(settingsManager.getShellPath());
 	if (!box.installed) {
@@ -467,34 +551,23 @@ async function proxyStart() {
 			output: "The panel is not installed in this container. Press «Install kit» above to add it (panel + ECPA + skills).",
 		};
 	}
-	// Start ECPA if not running, then start panel and wait up to 30s (like cp-panel).
-	const r = await shellRun(
-		`sh -c '
-		if ! curl -fsS -o /dev/null -m 2 http://127.0.0.1:9317/ 2>/dev/null; then
-		  /usr/local/bin/ecpa-web >/dev/null 2>&1
-		fi
-		setsid nohup python3 /opt/cpanel/panel.py --port 8720 >>/var/log/cpanel-boot.log 2>&1 </dev/null &
-		n=0
-		while [ "$n" -lt 30 ]; do
-		  sleep 1
-		  if curl -fsS -o /dev/null -m 2 http://127.0.0.1:8720/ 2>/dev/null; then
-		    echo 0 >/opt/cpanel/boot.fails 2>/dev/null
-		    echo "Panel is up: http://127.0.0.1:8720/"
-		    exit 0
-		  fi
-		n=$((n + 1))
-		done
-		echo "Panel did not answer in 30s"
-		exit 1
-		' 2>&1`,
-		120000,
+	if (await probePort(8720, 800)) {
+		return { ...(await proxyStatus()), ok: true, output: "Panel is up: http://127.0.0.1:8720/" };
+	}
+	// Earlier give-up flags must not block a manual start.
+	await shellRun(
+		`rm -f "$HOME/.pi/agent/no-autostart"; echo 0 >/opt/cpanel/boot.fails 2>/dev/null; : >/var/log/cpanel-start.log 2>/dev/null; true`,
+		20000,
 	);
+	spawnPanelSession();
+	const up = await waitPanel(45);
 	const after = await proxyStatus();
-	return {
-		...after,
-		ok: r.ok && after.panel,
-		output: r.output || (after.panel ? "Panel is up: http://127.0.0.1:8720/" : "Panel did not answer in 30s"),
-	};
+	let output = up ? "Panel is up: http://127.0.0.1:8720/" : "Panel did not answer in 45s";
+	if (!up) {
+		const tail = await shellRun("tail -n 20 /var/log/cpanel-start.log 2>/dev/null || true", 15000);
+		if (tail.output.trim()) output += "\n" + tail.output.trim();
+	}
+	return { ...after, ok: up && after.panel, output };
 }
 
 /**
@@ -511,6 +584,12 @@ async function kitInstall(dir: string) {
 	const deps = box.distro === "alpine" ? "apk add --no-cache python3" : "apt-get update -qq && apt-get install -y --no-install-recommends python3";
 	const stage = await shellRun(`${deps} >/dev/null 2>&1; python3 -V 2>&1 || true`, 420000);
 	const run = await shellRun(`cd ${JSON.stringify(path)} && sh install.sh --yes --no-secrets 2>&1 | tail -60`, 420000);
+	// A fresh install should end with a live panel, not just files on disk.
+	if (run.ok) {
+		await shellRun(`rm -f "$HOME/.pi/agent/no-autostart"; echo 0 >/opt/cpanel/boot.fails 2>/dev/null; true`, 20000);
+		spawnPanelSession();
+		await waitPanel(45);
+	}
 	const after = await proxyStatus();
 	return {
 		...(after),
@@ -1007,6 +1086,9 @@ async function handle(cmd: Command): Promise<unknown> {
 			return proxyStart();
 		case "proxy_stop": {
 			const r = await shellRun("sh /usr/local/bin/cp-stop 2>&1; sh /usr/local/bin/ecpa-stop 2>&1", 60000);
+			// The session only exists to keep the panel alive; ending it cleans up.
+			panelSession?.kill();
+			panelSession = null;
 			return { ...(await proxyStatus()), ok: true, output: r.output };
 		}
 		case "kit_install":
@@ -1131,6 +1213,10 @@ async function main() {
 	}
 	await openSession(SessionManager.continueRecent(workspace));
 	runner = new Runner(join(stateDir, "runs.json"), backgroundSession, send, (p) => integrations.githubApi(p));
+	// Autostart the panel like the container's login hook does — but owned by
+	// the app, so it no longer depends on a terminal tab being open. Nothing
+	// happens until the container and the kit are installed.
+	void autoStartPanel();
 
 	// Starter skills and MCP connections come up in the background; the chat
 	// session is rebuilt afterwards (when idle) so it sees them.
