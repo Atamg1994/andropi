@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import 'agent_client.dart';
 import 'agents.dart';
+import 'models.dart';
 
 // ---------------------------------------------------------------------------
 // Models for the host's workbench commands (see agent/src/host.ts).
