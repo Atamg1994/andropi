@@ -431,6 +431,9 @@ class Features extends ChangeNotifier {
   Future<Map<String, dynamic>> proxyStop() async => _m(await client.call('proxy_stop'));
   /// The ECPA web password and the API key the local endpoint expects.
   Future<Map<String, dynamic>> proxySecrets() async => _m(await client.call('proxy_secrets'));
+  /// Starts or stops Antigravity through the panel (first start fetches the binary).
+  Future<Map<String, dynamic>> agStart() async => _m(await client.call('ag_start'));
+  Future<Map<String, dynamic>> agStop() async => _m(await client.call('ag_stop'));
   /// Unpacks the bundled kit into the home folder; returns the path to install from.
   Future<String> extractKit() => client.extractKit();
   /// Installs the bundled kit (panel, ECPA, commands, skills) inside the container.

@@ -430,7 +430,7 @@ function shellRun(command: string, timeout = 30000): Promise<{ ok: boolean; outp
 }
 
 async function proxyStatus() {
-	const [panel, ecpa, api] = await Promise.all([probePort(8720), probePort(9317), probePort(8317)]);
+	const [panel, ecpa, api, ag] = await Promise.all([probePort(8720), probePort(9317), probePort(8317), probePort(8045)]);
 	const box = container.status(settingsManager.getShellPath());
 	let installed = false;
 	if (box.installed) {
@@ -441,7 +441,8 @@ async function proxyStatus() {
 		panel,
 		ecpa,
 		api,
-		ports: { panel: 8720, ecpa: 9317, api: 8317 },
+		ag,
+		ports: { panel: 8720, ecpa: 9317, api: 8317, ag: 8045 },
 		apiUrl: "http://127.0.0.1:8317/v1",
 		container: box,
 		installed,
@@ -611,6 +612,27 @@ async function httpJson(url: string, ms = 4000): Promise<any | null> {
 }
 
 /**
+ * Antigravity (аг) is installed and started by the panel's own scripts, so the
+ * app only forwards the click. The first start downloads the binary, hence the
+ * long timeout; the panel answers with the log lines it collected.
+ */
+async function agAction(what: "start" | "stop"): Promise<{ ok: boolean; log: string[] }> {
+	try {
+		const res = await fetch("http://127.0.0.1:8720/_cp/ag", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ do: what }),
+			signal: AbortSignal.timeout(what === "start" ? 320000 : 60000),
+		});
+		if (!res.ok) return { ok: false, log: [`panel answered ${res.status}`] };
+		const body = (await res.json()) as { log?: string[] };
+		return { ok: true, log: Array.isArray(body?.log) ? body.log.map(String) : [] };
+	} catch (e) {
+		return { ok: false, log: [`panel is not reachable: ${String(e)}`] };
+	}
+}
+
+/**
  * The two secrets the user has to type somewhere else: the ECPA web password
  * that signs in to the proxy UI, and the API key the local endpoint expects.
  * The panel knows both (`/_cp/ecpa`, `/_cp/models`); without a panel we read
@@ -619,8 +641,10 @@ async function httpJson(url: string, ms = 4000): Promise<any | null> {
  */
 async function proxySecrets() {
 	const ecpa = await httpJson("http://127.0.0.1:8720/_cp/ecpa");
+	const ag = await httpJson("http://127.0.0.1:8720/_cp/ag");
 	const models = await httpJson("http://127.0.0.1:8720/_cp/models");
 	let password = String(ecpa?.password ?? "");
+	let agKey = String(ag?.key ?? "");
 	let apiKey = "";
 	let baseUrl = "http://127.0.0.1:8317/v1";
 	let model = "";
@@ -642,13 +666,24 @@ async function proxySecrets() {
 			} catch {}
 		}
 	}
+	if (!agKey) {
+		// Antigravity keeps its key in its own config; read it beside our home.
+		for (const root of [agentDir.replace(/\.pi\/agent$/, ""), process.env.ANDROPI_ROOTFS ?? ""]) {
+			if (!root) continue;
+			try {
+				const cfg = JSON.parse(readFileSync(join(root, ".antigravity_tools/gui_config.json"), "utf8"));
+				agKey = String(cfg?.proxy?.api_key ?? "");
+				if (agKey) break;
+			} catch {}
+		}
+	}
 	if (!apiKey) {
 		try {
 			const cfg = JSON.parse(readFileSync(join(agentDir, "models.json"), "utf8"));
 			for (const [id, prov] of Object.entries((cfg?.providers ?? {}) as Record<string, any>)) take(id, prov);
 		} catch {}
 	}
-	return { password, apiKey, baseUrl, model, panelUp: !!ecpa, apiUrl: "http://127.0.0.1:8317/v1" };
+	return { password, agKey, apiKey, baseUrl, model, panelUp: !!ecpa, apiUrl: "http://127.0.0.1:8317/v1" };
 }
 
 async function reloadCustomProviders() {
@@ -1084,8 +1119,15 @@ async function handle(cmd: Command): Promise<unknown> {
 			return proxySecrets();
 		case "proxy_start":
 			return proxyStart();
+		case "ag_start":
+			return { ...(await agAction("start")), status: await proxyStatus() };
+		case "ag_stop":
+			return { ...(await agAction("stop")), status: await proxyStatus() };
 		case "proxy_stop": {
-			const r = await shellRun("sh /usr/local/bin/cp-stop 2>&1; sh /usr/local/bin/ecpa-stop 2>&1", 60000);
+			const r = await shellRun(
+				"sh /usr/local/bin/cp-stop 2>&1; sh /usr/local/bin/ecpa-stop 2>&1; sh /usr/local/bin/ag-stop 2>&1",
+				60000,
+			);
 			// The session only exists to keep the panel alive; ending it cleans up.
 			panelSession?.kill();
 			panelSession = null;
