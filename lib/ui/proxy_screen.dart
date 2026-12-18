@@ -102,7 +102,14 @@ class _ProxyScreenState extends State<ProxyScreen> {
     });
     try {
       final list = await agent.discoverModels(baseUrl: baseUrl, apiKey: apiKey);
+      // Pressing the button again updates the endpoint it made the first time.
+      final clean = baseUrl.replaceAll(RegExp(r'/+$'), '');
+      String? existing;
+      for (final c in agent.customProviders) {
+        if (c.id.startsWith('custom-') && c.baseUrl.replaceAll(RegExp(r'/+$'), '') == clean) existing = c.id;
+      }
       await agent.saveCustomProvider({
+        if (existing != null) 'id': existing,
         'name': 'ECPA proxy',
         'baseUrl': baseUrl,
         'api': 'openai-completions',
@@ -113,7 +120,7 @@ class _ProxyScreenState extends State<ProxyScreen> {
       });
       await agent.refreshProviders().catchError((_) {});
       if (mounted) {
-        setState(() => _note = 'ECPA proxy added as an endpoint with ${list.length} model${list.length == 1 ? '' : 's'}');
+        setState(() => _note = 'ECPA proxy saved as an endpoint with ${list.length} model${list.length == 1 ? '' : 's'}');
       }
     } catch (e) {
       if (mounted) setState(() => _note = '$e');
