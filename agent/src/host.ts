@@ -1125,7 +1125,8 @@ async function handle(cmd: Command): Promise<unknown> {
 			return { ...(await agAction("stop")), status: await proxyStatus() };
 		case "proxy_stop": {
 			const r = await shellRun(
-				"sh /usr/local/bin/cp-stop 2>&1; sh /usr/local/bin/ecpa-stop 2>&1; sh /usr/local/bin/ag-stop 2>&1",
+				"sh /usr/local/bin/cp-stop 2>&1; sh /usr/local/bin/ecpa-stop 2>&1; " +
+					"sh /usr/local/bin/ag-stop 2>/dev/null || pkill -f '^/usr/local/bin/antigravity-server' 2>/dev/null; true",
 				60000,
 			);
 			// The session only exists to keep the panel alive; ending it cleans up.

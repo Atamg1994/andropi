@@ -91,30 +91,6 @@ class _ProxyScreenState extends State<ProxyScreen> {
 
   bool _up(String key) => _status?[key] == true;
 
-  /// Antigravity start may download its binary on first run, so it reports
-  /// progress in the note area instead of a spinner that looks stuck.
-  Future<void> _agRun(bool start) async {
-    setState(() {
-      _busy = true;
-      _note = start ? 'Starting Antigravity (первый запуск качает бинарник)…' : 'Stopping Antigravity…';
-    });
-    try {
-      final r = start ? await agent.features.agStart() : await agent.features.agStop();
-      if (mounted) {
-        final log = ((r['log'] as List?) ?? const []).map((e) => '$e').join('\n').trim();
-        setState(() {
-          if (r['status'] is Map) _status = (r['status'] as Map).cast<String, dynamic>();
-          _note = log.isEmpty ? (start ? 'Antigravity started' : 'Antigravity stopped') : log;
-        });
-        await _probe();
-      }
-    } catch (e) {
-      if (mounted) setState(() => _note = '$e');
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
   String _secret(String key) => (_secrets?[key] ?? '').toString();
 
   /// Adds the local proxy as a custom endpoint with the key and model list it
@@ -293,50 +269,6 @@ class _ProxyScreenState extends State<ProxyScreen> {
                             style: text.bodySmall?.copyWith(color: p.faint),
                           ),
                         ],
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 18),
-                const SectionLabel('Antigravity'),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: SurfaceCard(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Веб-панель и API-прокси Antigravity на порту 8045 (OpenAI/Anthropic/Gemini). '
-                          'В терминале — команда «аг»: первый запуск сам поставит зависимости и бинарник.',
-                          style: text.bodySmall,
-                        ),
-                        const SizedBox(height: 12),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: OutlinedButton.icon(
-                                onPressed: _busy || !_up('panel') ? null : () => _agRun(true),
-                                icon: const Icon(LucideIcons.play, size: 16),
-                                label: const Text('Поднять'),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: OutlinedButton.icon(
-                                onPressed: _busy || !_up('ag') ? null : () => _agRun(false),
-                                icon: const Icon(LucideIcons.square, size: 16),
-                                label: const Text('Остановить'),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          _up('panel')
-                              ? 'Кнопки идут через панель (8720): она ставит аг и держит его живым.'
-                              : 'Панель не запущена — сначала «Start» выше, потом эти кнопки.',
-                          style: text.bodySmall?.copyWith(color: p.faint),
-                        ),
                       ],
                     ),
                   ),
