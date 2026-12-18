@@ -472,6 +472,17 @@ let panelSession: ChildProcess | null = null;
 
 const PANEL_SESSION_SCRIPT = `
 log=/var/log/cpanel-start.log
+# One keeper is enough: repeated Start presses used to leave a session each.
+lock=/opt/cpanel/session.pid
+mkdir -p /opt/cpanel 2>/dev/null
+if [ -f "$lock" ]; then
+	pid=$(cat "$lock" 2>/dev/null)
+	if [ -n "$pid" ] && [ "$pid" != "$$" ] && kill -0 "$pid" 2>/dev/null; then
+		exit 0
+	fi
+fi
+echo $$ >"$lock" 2>/dev/null
+trap 'rm -f "$lock" 2>/dev/null' EXIT INT TERM HUP
 mkdir -p /var/log 2>/dev/null
 if ! curl -fsS -o /dev/null -m 2 http://127.0.0.1:9317/ 2>/dev/null; then
   timeout 90 /usr/local/bin/ecpa-web >>"$log" 2>&1
