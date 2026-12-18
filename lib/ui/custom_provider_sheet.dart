@@ -31,7 +31,7 @@ class _CustomProviderSheet extends StatefulWidget {
 }
 
 class _ModelRow {
-  _ModelRow({required this.id, this.name = '', this.images = false, this.reasoning = false, this.contextWindow, this.maxTokens});
+  _ModelRow({required this.id, this.name = '', this.images = false, this.reasoning = false, this.contextWindow, this.maxTokens, this.compat});
   String id;
   String name;
   bool images;
@@ -39,6 +39,75 @@ class _ModelRow {
   /// Per-model limits; null means "inherit the endpoint-wide value".
   int? contextWindow;
   int? maxTokens;
+  /// Provider quirks (compat preset); null = OpenAI defaults.
+  Map<String, Object>? compat;
+}
+
+/// The three compat shapes models.json accepts (a union: an entry must be a
+/// subset of exactly one branch). Mirrors pi's ModelDefinitionSchema.
+class _CompatCatalog {
+  static const branches = [
+    {
+      'supportsStore', 'supportsDeveloperRole', 'supportsReasoningEffort', 'supportsUsageInStreaming', 'supportsFinishReason',
+      'maxTokensField', 'requiresToolResultName', 'requiresAssistantAfterToolResult', 'requiresThinkingAsText',
+      'requiresReasoningContentOnAssistantMessages', 'thinkingFormat', 'cacheControlFormat',
+      'supportsOpenAIGrammarTools', 'supportsStrictMode', 'sendSessionAffinityHeaders', 'sessionAffinityFormat',
+      'supportsLongCacheRetention',
+    },
+    {
+      'supportsDeveloperRole', 'sessionAffinityFormat', 'supportsLongCacheRetention', 'supportsStrictMode',
+      'supportsOpenAIGrammarTools', 'supportsMaxOutputTokens',
+    },
+    {
+      'supportsEagerToolInputStreaming', 'supportsLongCacheRetention', 'sendSessionAffinityHeaders',
+      'supportsCacheControlOnTools', 'supportsTemperature', 'forceAdaptiveThinking', 'allowEmptySignature',
+      'supportsStrictTools', 'supportsMidConvoEffort',
+    },
+  ];
+  static const branchNames = ['OpenAI (полный)', 'OpenAI (минимальный)', 'Anthropic / Google-стиль'];
+
+  static const boolKeys = {
+    'supportsStore': 'Store (OpenAI)',
+    'supportsDeveloperRole': 'Developer role',
+    'supportsReasoningEffort': 'Reasoning effort',
+    'supportsUsageInStreaming': 'Usage в стриминге',
+    'supportsFinishReason': 'Finish reason',
+    'requiresToolResultName': 'Tool result требует имя',
+    'requiresAssistantAfterToolResult': 'Assistant после tool result',
+    'requiresThinkingAsText': 'Thinking как текст',
+    'requiresReasoningContentOnAssistantMessages': 'Reasoning content в ответе',
+    'supportsOpenAIGrammarTools': 'Grammar tools',
+    'supportsStrictMode': 'Strict mode',
+    'sendSessionAffinityHeaders': 'Session affinity заголовки',
+    'supportsLongCacheRetention': 'Long cache retention',
+    'supportsMaxOutputTokens': 'Max output tokens',
+    'supportsEagerToolInputStreaming': 'Eager tool input streaming',
+    'supportsCacheControlOnTools': 'Cache control на tools',
+    'supportsTemperature': 'Temperature',
+    'forceAdaptiveThinking': 'Adaptive thinking',
+    'allowEmptySignature': 'Пустая подпись thinking',
+    'supportsStrictTools': 'Strict tools',
+    'supportsMidConvoEffort': 'Effort в середине диалога',
+  };
+
+  static const enumKeys = {
+    'maxTokensField': {'label': 'Поле max tokens', 'options': ['max_completion_tokens', 'max_tokens']},
+    'thinkingFormat': {
+      'label': 'Формат thinking',
+      'options': ['openai', 'openrouter', 'together', 'baseten', 'deepseek', 'zai', 'qwen', 'chat-template', 'qwen-chat-template', 'string-thinking', 'ant-ling'],
+    },
+    'sessionAffinityFormat': {'label': 'Session affinity формат', 'options': ['openai', 'openai-nosession', 'openrouter']},
+    'cacheControlFormat': {'label': 'Формат cache control', 'options': ['anthropic']},
+  };
+
+  /// Which branch an existing compat map belongs to (first match), or null.
+  static int? branchOf(Map<String, dynamic> compat) {
+    final keys = compat.keys.toSet();
+    for (var i = 0; i < branches.length; i++) {
+      if (branches[i].containsAll(keys)) return i;
+    }
+    return null;
+  }
 }
 
 class _CustomProviderSheetState extends State<_CustomProviderSheet> {
@@ -78,6 +147,7 @@ class _CustomProviderSheetState extends State<_CustomProviderSheet> {
             reasoning: m.reasoning,
             contextWindow: m.contextWindow,
             maxTokens: m.maxTokens,
+            compat: m.compat == null ? null : Map<String, Object>.from(m.compat!),
           ),
       ];
       _loadApiKey(provider.id);
@@ -140,6 +210,7 @@ class _CustomProviderSheetState extends State<_CustomProviderSheet> {
               'reasoning': m.reasoning,
               if (m.contextWindow != null && m.contextWindow! > 0) 'contextWindow': m.contextWindow,
               if (m.maxTokens != null && m.maxTokens! > 0) 'maxTokens': m.maxTokens,
+              if (m.compat != null && m.compat!.isNotEmpty) 'compat': m.compat,
             },
         ],
       });
@@ -525,8 +596,9 @@ class _ModelTile extends StatelessWidget {
         [
           if (row.name.isNotEmpty) row.name,
           if (row.contextWindow != null || row.maxTokens != null) 'контекст ${row.contextWindow ?? '?'} / вывод ${row.maxTokens ?? '?'}',
-        ].join(' · ')
-        , maxLines: 1, overflow: TextOverflow.ellipsis),
+          if (row.compat != null && row.compat!.isNotEmpty)
+            'compat: ${_CompatCatalog.branchOf(row.compat!) != null ? _CompatCatalog.branchNames[_CompatCatalog.branchOf(row.compat!)!] : '${row.compat!.length} пол.'}',
+        ].join(' · '), maxLines: 1, overflow: TextOverflow.ellipsis),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -637,6 +709,8 @@ class _ModelEditDialogState extends State<_ModelEditDialog> {
   late final TextEditingController _output;
   late bool _images;
   late bool _reasoning;
+  int? _compatBranch;
+  late Map<String, Object> _compat;
 
   @override
   void initState() {
@@ -647,6 +721,8 @@ class _ModelEditDialogState extends State<_ModelEditDialog> {
     _output = TextEditingController(text: widget.row?.maxTokens?.toString() ?? '');
     _images = widget.row?.images ?? false;
     _reasoning = widget.row?.reasoning ?? false;
+    _compat = Map<String, Object>.from(widget.row?.compat ?? const {});
+    _compatBranch = _compat.isEmpty ? null : _CompatCatalog.branchOf(_compat) ?? 0;
   }
 
   @override
@@ -709,6 +785,15 @@ class _ModelEditDialogState extends State<_ModelEditDialog> {
             ),
             const SizedBox(height: 4),
             Text('Пустые поля = значения endpoint’а (по умолчанию 128000 / 16384).', style: Theme.of(context).textTheme.bodySmall),
+            const SizedBox(height: 8),
+            _CompatEditor(
+              branch: _compatBranch,
+              compat: _compat,
+              onChanged: (branch, compat) => setState(() {
+                _compatBranch = branch;
+                _compat = compat;
+              }),
+            ),
             const SizedBox(height: 4),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
@@ -740,11 +825,106 @@ class _ModelEditDialogState extends State<_ModelEditDialog> {
               reasoning: _reasoning,
               contextWindow: int.tryParse(_context.text.trim()),
               maxTokens: int.tryParse(_output.text.trim()),
+              compat: _compat.isEmpty ? null : Map<String, Object>.from(_compat),
             ));
           },
           child: const Text('Сохранить'),
         ),
       ],
     );
+  }
+}
+/// Compat editor: pick one of the three models.json compat shapes, then
+/// fine-tune its flags. Only the selected branch's keys are written, which
+/// keeps models.json valid under pi's strict schema.
+class _CompatEditor extends StatelessWidget {
+  const _CompatEditor({required this.branch, required this.compat, required this.onChanged});
+  final int? branch;
+  final Map<String, Object> compat;
+  final void Function(int? branch, Map<String, Object> compat) onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final text = Theme.of(context).textTheme;
+    return Container(
+      decoration: BoxDecoration(border: Border.all(color: p.border), borderRadius: BorderRadius.circular(10)),
+      child: ExpansionTile(
+        tilePadding: const EdgeInsets.symmetric(horizontal: 12),
+        childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+        title: Text('Совместимость (compat)', style: text.titleSmall),
+        subtitle: Text(
+          branch == null ? 'Не задано — OpenAI по умолчанию' : '${_CompatCatalog.branchNames[branch!]} · ${compat.length} пол.',
+          style: text.bodySmall,
+        ),
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              ChoiceChip(
+                label: const Text('Без compat'),
+                selected: branch == null,
+                onSelected: (_) => onChanged(null, {}),
+              ),
+              for (var i = 0; i < _CompatCatalog.branchNames.length; i++)
+                ChoiceChip(
+                  label: Text(_CompatCatalog.branchNames[i]),
+                  selected: branch == i,
+                  onSelected: (_) => onChanged(i, _keepKnown(compat, i)),
+                ),
+            ],
+          ),
+          if (branch != null) ...[
+            const SizedBox(height: 8),
+            for (final key in _CompatCatalog.branches[branch!].where(_CompatCatalog.boolKeys.containsKey))
+              SwitchListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: Text(_CompatCatalog.boolKeys[key]!, style: text.bodyMedium),
+                subtitle: Text(key, style: text.bodySmall?.copyWith(fontFamily: mono, fontSize: 11)),
+                value: compat[key] is! bool || compat[key] == true,
+                onChanged: (v) {
+                  final next = Map<String, Object>.from(compat);
+                  next[key] = v;
+                  onChanged(branch, next);
+                },
+              ),
+            for (final key in _CompatCatalog.branches[branch!].where(_CompatCatalog.enumKeys.containsKey))
+              DropdownButtonFormField<String>(
+                initialValue: compat[key] is String ? compat[key] as String : null,
+                decoration: InputDecoration(
+                  labelText: '${_CompatCatalog.enumKeys[key]!['label']} ($key)',
+                  border: const OutlineInputBorder(),
+                ),
+                items: [
+                  const DropdownMenuItem(value: null, child: Text('— не задано —')),
+                  for (final o in _CompatCatalog.enumKeys[key]!['options'] as List<String>) DropdownMenuItem(value: o, child: Text(o)),
+                ],
+                onChanged: (v) {
+                  final next = Map<String, Object>.from(compat);
+                  if (v == null) {
+                    next.remove(key);
+                  } else {
+                    next[key] = v;
+                  }
+                  onChanged(branch, next);
+                },
+              ),
+            const SizedBox(height: 8),
+            Text(
+              'Переключатель ВКЛ = поле сервер поддерживает (по умолчанию), ВЫКЛ = выключить. Набор полей должен совпадать с выбранным пресетом — так требует схема pi.',
+              style: text.bodySmall?.copyWith(color: p.faint),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// Keep values whose keys exist in the newly selected branch.
+  static Map<String, Object> _keepKnown(Map<String, Object> compat, int branch) {
+    final allowed = _CompatCatalog.branches[branch];
+    return {for (final e in compat.entries) if (allowed.contains(e.key)) e.key: e.value};
   }
 }

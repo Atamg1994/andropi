@@ -57,6 +57,7 @@ class CustomModelInfo {
   bool get reasoning => json['reasoning'] == true;
   int? get contextWindow => json['contextWindow'] as int?;
   int? get maxTokens => json['maxTokens'] as int?;
+  Map<String, dynamic>? get compat => (json['compat'] as Map?)?.cast<String, dynamic>();
 }
 
 /// The API shapes pi implements; the app offers exactly these.

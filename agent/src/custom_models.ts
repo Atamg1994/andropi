@@ -42,6 +42,8 @@ export interface CustomModel {
 	/** Per-model overrides; empty means the endpoint-wide value applies. */
 	contextWindow?: number;
 	maxTokens?: number;
+	/** Provider quirks, e.g. { supportsDeveloperRole: false } for non-OpenAI servers. */
+	compat?: Record<string, boolean | string>;
 }
 
 export interface CustomProviderInput {
@@ -56,7 +58,7 @@ export interface CustomProviderInput {
 	maxTokens?: number;
 	/** The provider's models accept image input. */
 	images?: boolean;
-	models: { id: string; name?: string; images?: boolean; reasoning?: boolean; contextWindow?: number; maxTokens?: number }[];
+	models: { id: string; name?: string; images?: boolean; reasoning?: boolean; contextWindow?: number; maxTokens?: number; compat?: Record<string, boolean | string> }[];
 }
 
 export interface CustomProvider {
@@ -80,6 +82,7 @@ type ModelJson = {
 	input?: string[];
 	contextWindow?: number;
 	maxTokens?: number;
+	compat?: Record<string, boolean | string>;
 };
 type ProviderJson = { name?: string; baseUrl?: string; api?: string; apiKey?: string; models?: ModelJson[] };
 type ModelsJson = { providers?: Record<string, ProviderJson>; [key: string]: unknown };
@@ -110,6 +113,61 @@ export class CustomModels {
 		writeFileSync(this.file, `${JSON.stringify(config, null, 2)}\n`, "utf8");
 	}
 
+	/**
+	 * models.json validates `compat` against a union of three object shapes;
+	 * a compat entry must be a subset of ONE branch or the whole file fails
+	 * to load. Branches, mirrored from pi's ModelDefinitionSchema:
+	 * 0 = OpenAI-featured, 1 = OpenAI-minimal, 2 = Anthropic/Google-style.
+	 */
+	private static readonly compatBranches: Record<string, string[]> = {
+		openaiFeatured: [
+			"supportsStore", "supportsDeveloperRole", "supportsReasoningEffort", "supportsUsageInStreaming", "supportsFinishReason",
+			"maxTokensField", "requiresToolResultName", "requiresAssistantAfterToolResult", "requiresThinkingAsText",
+			"requiresReasoningContentOnAssistantMessages", "thinkingFormat", "cacheControlFormat",
+			"supportsOpenAIGrammarTools", "supportsStrictMode", "sendSessionAffinityHeaders", "sessionAffinityFormat",
+			"supportsLongCacheRetention",
+		],
+		openaiMinimal: [
+			"supportsDeveloperRole", "sessionAffinityFormat", "supportsLongCacheRetention", "supportsStrictMode",
+			"supportsOpenAIGrammarTools", "supportsMaxOutputTokens",
+		],
+		anthropicStyle: [
+			"supportsEagerToolInputStreaming", "supportsLongCacheRetention", "sendSessionAffinityHeaders",
+			"supportsCacheControlOnTools", "supportsTemperature", "forceAdaptiveThinking", "allowEmptySignature",
+			"supportsStrictTools", "supportsMidConvoEffort",
+		],
+	};
+
+	private static readonly compatEnums: Record<string, string[]> = {
+		maxTokensField: ["max_completion_tokens", "max_tokens"],
+		thinkingFormat: ["openai", "openrouter", "together", "baseten", "deepseek", "zai", "qwen", "chat-template", "qwen-chat-template", "string-thinking", "ant-ling"],
+		sessionAffinityFormat: ["openai", "openai-nosession", "openrouter"],
+		cacheControlFormat: ["anthropic"],
+	};
+
+	private static filterCompat(compat: Record<string, unknown> | undefined): Record<string, boolean | string> | undefined {
+		if (!compat || typeof compat !== "object") return undefined;
+		const keys = Object.keys(compat).filter((k) => compat[k] !== undefined && compat[k] !== null && compat[k] !== "");
+		if (keys.length === 0) return undefined;
+		for (const k of keys) {
+			const allowed = CustomModels.compatEnums[k];
+			if (allowed) {
+				if (typeof compat[k] !== "string" || !allowed.includes(compat[k] as string)) {
+					throw new Error(`compat.${k}: must be one of ${allowed.join(", ")}`);
+				}
+			} else if (typeof compat[k] !== "boolean") {
+				throw new Error(`compat.${k}: must be true or false`);
+			}
+		}
+		const branch = Object.values(CustomModels.compatBranches).find((b) => keys.every((k) => b.includes(k)));
+		if (!branch) {
+			throw new Error(`compat: keys ${keys.join(", ")} mix incompatible presets (openai-featured / openai-minimal / anthropic-style)`);
+		}
+		const out: Record<string, boolean | string> = {};
+		for (const k of branch) if (compat[k] !== undefined && compat[k] !== null && compat[k] !== "") out[k] = compat[k] as boolean | string;
+		return out;
+	}
+
 	/** Maps a stored model to its app-facing shape (capability flags included). */
 	private static modelInfo(m: ModelJson): CustomModel {
 		return {
@@ -119,6 +177,7 @@ export class CustomModels {
 			reasoning: m.reasoning === true,
 			contextWindow: Number.isFinite(m.contextWindow) ? m.contextWindow : undefined,
 			maxTokens: Number.isFinite(m.maxTokens) ? m.maxTokens : undefined,
+			compat: m.compat,
 		};
 	}
 
@@ -180,6 +239,8 @@ export class CustomModels {
 			// Per-model flags win; the provider-wide `images` acts as the default.
 			if (raw.images ?? input.images) model.input = ["text", "image"];
 			if (raw.reasoning === true) model.reasoning = true;
+			const compat = CustomModels.filterCompat(raw?.compat);
+			if (compat) model.compat = compat;
 			models.push(model);
 		}
 		if (!models.length) {
