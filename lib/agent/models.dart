@@ -55,6 +55,8 @@ class CustomModelInfo {
   String get name => json['name'] as String? ?? id;
   bool get images => json['images'] == true;
   bool get reasoning => json['reasoning'] == true;
+  int? get contextWindow => json['contextWindow'] as int?;
+  int? get maxTokens => json['maxTokens'] as int?;
 }
 
 /// The API shapes pi implements; the app offers exactly these.

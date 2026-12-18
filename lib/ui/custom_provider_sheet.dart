@@ -31,11 +31,14 @@ class _CustomProviderSheet extends StatefulWidget {
 }
 
 class _ModelRow {
-  _ModelRow({required this.id, this.name = '', this.images = false, this.reasoning = false});
+  _ModelRow({required this.id, this.name = '', this.images = false, this.reasoning = false, this.contextWindow, this.maxTokens});
   String id;
   String name;
   bool images;
   bool reasoning;
+  /// Per-model limits; null means "inherit the endpoint-wide value".
+  int? contextWindow;
+  int? maxTokens;
 }
 
 class _CustomProviderSheetState extends State<_CustomProviderSheet> {
@@ -54,6 +57,10 @@ class _CustomProviderSheetState extends State<_CustomProviderSheet> {
   bool loadingKey = false;
   String? error;
 
+  /// Endpoint-wide fallbacks, written to every model that has no own limits.
+  static const _defaultContextWindow = 128000;
+  static const _defaultMaxTokens = 16384;
+
   @override
   void initState() {
     super.initState();
@@ -62,7 +69,17 @@ class _CustomProviderSheetState extends State<_CustomProviderSheet> {
     if (provider != null) {
       name.text = provider.name;
       baseUrl.text = provider.baseUrl;
-      _models = [for (final m in provider.models) _ModelRow(id: m.id, name: m.name == m.id ? '' : m.name, images: m.images, reasoning: m.reasoning)];
+      _models = [
+        for (final m in provider.models)
+          _ModelRow(
+            id: m.id,
+            name: m.name == m.id ? '' : m.name,
+            images: m.images,
+            reasoning: m.reasoning,
+            contextWindow: m.contextWindow,
+            maxTokens: m.maxTokens,
+          ),
+      ];
       _loadApiKey(provider.id);
     }
     widget.agent.loadCustomApis().then((list) {
@@ -97,8 +114,9 @@ class _CustomProviderSheetState extends State<_CustomProviderSheet> {
       setState(() => error = 'Name, base URL and at least one model are required.');
       return;
     }
-    final window = int.tryParse(contextWindow.text.trim());
-    final output = int.tryParse(maxTokens.text.trim());
+    // Endpoint-wide defaults; models without their own limits inherit these.
+    final window = int.tryParse(contextWindow.text.trim()) ?? _defaultContextWindow;
+    final output = int.tryParse(maxTokens.text.trim()) ?? _defaultMaxTokens;
     setState(() {
       busy = true;
       error = null;
@@ -111,8 +129,8 @@ class _CustomProviderSheetState extends State<_CustomProviderSheet> {
         'baseUrl': baseUrl.text.trim(),
         'api': api,
         'apiKey': apiKey.text.trim(),
-        if (window != null && window > 0) 'contextWindow': window,
-        if (output != null && output > 0) 'maxTokens': output,
+        'contextWindow': window,
+        'maxTokens': output,
         'models': [
           for (final m in rows)
             {
@@ -120,6 +138,8 @@ class _CustomProviderSheetState extends State<_CustomProviderSheet> {
               if (m.name.trim().isNotEmpty) 'name': m.name.trim(),
               'images': m.images,
               'reasoning': m.reasoning,
+              if (m.contextWindow != null && m.contextWindow! > 0) 'contextWindow': m.contextWindow,
+              if (m.maxTokens != null && m.maxTokens! > 0) 'maxTokens': m.maxTokens,
             },
         ],
       });
@@ -501,7 +521,12 @@ class _ModelTile extends StatelessWidget {
       dense: true,
       onTap: onEdit,
       title: Text(row.id, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontFamily: mono, fontSize: 13.5)),
-      subtitle: row.name.isEmpty ? null : Text(row.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+      subtitle: Text(
+        [
+          if (row.name.isNotEmpty) row.name,
+          if (row.contextWindow != null || row.maxTokens != null) 'контекст ${row.contextWindow ?? '?'} / вывод ${row.maxTokens ?? '?'}',
+        ].join(' · ')
+        , maxLines: 1, overflow: TextOverflow.ellipsis),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -608,6 +633,8 @@ class _ModelEditDialog extends StatefulWidget {
 class _ModelEditDialogState extends State<_ModelEditDialog> {
   late final TextEditingController _id;
   late final TextEditingController _name;
+  late final TextEditingController _context;
+  late final TextEditingController _output;
   late bool _images;
   late bool _reasoning;
 
@@ -616,6 +643,8 @@ class _ModelEditDialogState extends State<_ModelEditDialog> {
     super.initState();
     _id = TextEditingController(text: widget.row?.id ?? '');
     _name = TextEditingController(text: widget.row?.name ?? '');
+    _context = TextEditingController(text: widget.row?.contextWindow?.toString() ?? '');
+    _output = TextEditingController(text: widget.row?.maxTokens?.toString() ?? '');
     _images = widget.row?.images ?? false;
     _reasoning = widget.row?.reasoning ?? false;
   }
@@ -624,6 +653,8 @@ class _ModelEditDialogState extends State<_ModelEditDialog> {
   void dispose() {
     _id.dispose();
     _name.dispose();
+    _context.dispose();
+    _output.dispose();
     super.dispose();
   }
 
@@ -650,6 +681,34 @@ class _ModelEditDialogState extends State<_ModelEditDialog> {
               enableSuggestions: false,
               decoration: const InputDecoration(labelText: 'Название (необязательно)', hintText: 'Qwen Coder'),
             ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _context,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    keyboardType: TextInputType.number,
+                    style: const TextStyle(fontFamily: mono, fontSize: 13.5),
+                    decoration: const InputDecoration(labelText: 'Контекст', hintText: '128000'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: TextField(
+                    controller: _output,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    keyboardType: TextInputType.number,
+                    style: const TextStyle(fontFamily: mono, fontSize: 13.5),
+                    decoration: const InputDecoration(labelText: 'Макс. вывод', hintText: '16384'),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text('Пустые поля = значения endpoint’а (по умолчанию 128000 / 16384).', style: Theme.of(context).textTheme.bodySmall),
             const SizedBox(height: 4),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
@@ -674,7 +733,14 @@ class _ModelEditDialogState extends State<_ModelEditDialog> {
           onPressed: () {
             final id = _id.text.trim();
             if (id.isEmpty) return;
-            Navigator.of(context).pop(_ModelRow(id: id, name: _name.text.trim(), images: _images, reasoning: _reasoning));
+            Navigator.of(context).pop(_ModelRow(
+              id: id,
+              name: _name.text.trim(),
+              images: _images,
+              reasoning: _reasoning,
+              contextWindow: int.tryParse(_context.text.trim()),
+              maxTokens: int.tryParse(_output.text.trim()),
+            ));
           },
           child: const Text('Сохранить'),
         ),

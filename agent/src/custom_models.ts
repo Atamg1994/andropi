@@ -39,6 +39,9 @@ export interface CustomModel {
 	images?: boolean;
 	/** The model supports thinking/reasoning (pi shows the thinking selector). */
 	reasoning?: boolean;
+	/** Per-model overrides; empty means the endpoint-wide value applies. */
+	contextWindow?: number;
+	maxTokens?: number;
 }
 
 export interface CustomProviderInput {
@@ -53,7 +56,7 @@ export interface CustomProviderInput {
 	maxTokens?: number;
 	/** The provider's models accept image input. */
 	images?: boolean;
-	models: { id: string; name?: string; images?: boolean; reasoning?: boolean }[];
+	models: { id: string; name?: string; images?: boolean; reasoning?: boolean; contextWindow?: number; maxTokens?: number }[];
 }
 
 export interface CustomProvider {
@@ -114,6 +117,8 @@ export class CustomModels {
 			name: m.name ?? m.id,
 			images: (m.input ?? []).includes("image"),
 			reasoning: m.reasoning === true,
+			contextWindow: Number.isFinite(m.contextWindow) ? m.contextWindow : undefined,
+			maxTokens: Number.isFinite(m.maxTokens) ? m.maxTokens : undefined,
 		};
 	}
 
@@ -167,8 +172,9 @@ export class CustomModels {
 			if (!id || seen.has(id)) continue;
 			seen.add(id);
 			const model: ModelJson = { id, name: String(raw?.name ?? "").trim() || undefined };
-			const contextWindow = Number(input.contextWindow);
-			const maxTokens = Number(input.maxTokens);
+			// Per-model limits win; the endpoint-wide values act as the defaults.
+			const contextWindow = Number(raw?.contextWindow ?? input.contextWindow);
+			const maxTokens = Number(raw?.maxTokens ?? input.maxTokens);
 			if (Number.isFinite(contextWindow) && contextWindow > 0) model.contextWindow = Math.round(contextWindow);
 			if (Number.isFinite(maxTokens) && maxTokens > 0) model.maxTokens = Math.round(maxTokens);
 			// Per-model flags win; the provider-wide `images` acts as the default.
