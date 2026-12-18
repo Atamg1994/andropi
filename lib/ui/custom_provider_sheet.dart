@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../agent/agent_controller.dart';
@@ -43,6 +44,7 @@ class _CustomProviderSheetState extends State<_CustomProviderSheet> {
   bool obscure = true;
   bool busy = false;
   bool fetching = false;
+  bool loadingKey = false;
   String? error;
 
   @override
@@ -55,10 +57,24 @@ class _CustomProviderSheetState extends State<_CustomProviderSheet> {
       name.text = provider.name;
       baseUrl.text = provider.baseUrl;
       models.text = provider.modelIds.join('\n');
+      _loadApiKey(provider.id);
     }
     widget.agent.loadCustomApis().then((list) {
       if (mounted) setState(() => apis = list);
     }, onError: (_) {});
+  }
+
+  Future<void> _loadApiKey(String providerId) async {
+    setState(() => loadingKey = true);
+    try {
+      final full = await widget.agent.features.getCustomProvider(providerId);
+      if (mounted && full?.apiKey != null && full!.apiKey!.isNotEmpty) {
+        apiKey.text = full.apiKey!;
+      }
+    } catch (_) {}
+    finally {
+      if (mounted) setState(() => loadingKey = false);
+    }
   }
 
   @override
@@ -255,13 +271,12 @@ class _CustomProviderSheetState extends State<_CustomProviderSheet> {
                 onChanged: apis.isEmpty ? null : (v) => setState(() => api = v ?? api),
               ),
               const SizedBox(height: 12),
-              field(
-                apiKey,
-                'API key',
-                hint: editing && widget.provider?.hasKey == true
-                    ? 'Key saved earlier — leave empty to keep it'
-                    : 'Leave empty for a server that needs none',
-                secret: true,
+              _ApiKeyField(
+                controller: apiKey,
+                hasKey: editing && widget.provider?.hasKey == true,
+                loading: loadingKey,
+                obscure: obscure,
+                onToggle: () => setState(() => obscure = !obscure),
               ),
               const SizedBox(height: 6),
               Text('Stored on this device in models.json and never included in backups.', style: text.bodySmall),
@@ -336,6 +351,68 @@ class _CustomProviderSheetState extends State<_CustomProviderSheet> {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _ApiKeyField extends StatelessWidget {
+  const _ApiKeyField({
+    required this.controller,
+    required this.hasKey,
+    required this.loading,
+    required this.obscure,
+    required this.onToggle,
+  });
+  final TextEditingController controller;
+  final bool hasKey;
+  final bool loading;
+  final bool obscure;
+  final VoidCallback onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final text = Theme.of(context).textTheme;
+    final value = controller.text;
+    final known = value.isNotEmpty || hasKey;
+    final hint = hasKey
+        ? 'Key saved earlier — leave empty to keep it'
+        : 'Leave empty for a server that needs none';
+    final mask = known && obscure ? '${value.substring(0, value.length < 3 ? value.length : 3)}••••••' : value;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(child: Text('API key', style: text.bodyMedium)),
+            if (known) ...[
+              IconButton(
+                tooltip: obscure ? 'Show' : 'Hide',
+                visualDensity: VisualDensity.compact,
+                icon: Icon(obscure ? LucideIcons.eye : LucideIcons.eyeOff, size: 18),
+                onPressed: onToggle,
+              ),
+              IconButton(
+                tooltip: 'Copy',
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(LucideIcons.copy, size: 18),
+                onPressed: () {
+                  Clipboard.setData(ClipboardData(text: value));
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('API key copied')),
+                  );
+                },
+              ),
+            ],
+          ],
+        ),
+        SelectableText(
+          known ? (loading ? 'Loading...' : mask) : '—',
+          style: text.bodySmall?.copyWith(fontFamily: 'mono', fontSize: 12.5),
+        ),
+        const SizedBox(height: 4),
+        Text(hint, style: text.bodySmall?.copyWith(color: p.faint)),
+      ],
     );
   }
 }

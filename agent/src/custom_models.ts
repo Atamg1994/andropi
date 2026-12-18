@@ -62,6 +62,8 @@ export interface CustomProvider {
 	/** Made by the app (renamable/removable freely); false for entries the kit or a person wrote. */
 	owned: boolean;
 	models: CustomModel[];
+	/** The raw API key (only present when fetching a single provider for editing). */
+	apiKey?: string;
 }
 
 type ModelJson = { id: string; name?: string; contextWindow?: number; maxTokens?: number; input?: string[] };
@@ -192,6 +194,24 @@ export class CustomModels {
 		if (!Object.keys(config).length) rmSync(this.file, { force: true });
 		else this.write(config);
 		return true;
+	}
+
+	/** Returns one provider with the raw apiKey (for editing). */
+	get(providerId: string): CustomProvider | null {
+		const config = this.read();
+		const entry = (config.providers ?? {})[providerId];
+		if (!entry) return null;
+		return {
+			id: providerId,
+			name: entry.name ?? providerId,
+			baseUrl: entry.baseUrl ?? "",
+			api: entry.api ?? "openai-completions",
+			hasKey: !!entry.apiKey && entry.apiKey !== NO_KEY,
+			images: (entry.models ?? []).some((m) => (m.input ?? []).includes("image")),
+			owned: providerId.startsWith(OWN_PREFIX),
+			models: (entry.models ?? []).map((m) => ({ id: m.id, name: m.name ?? m.id })),
+			apiKey: entry.apiKey && entry.apiKey !== NO_KEY ? entry.apiKey : "",
+		};
 	}
 
 	/** `custom-<slug>`, made unique against everything already in the file. */

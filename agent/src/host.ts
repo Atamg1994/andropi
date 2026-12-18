@@ -745,6 +745,8 @@ async function handle(cmd: Command): Promise<unknown> {
 			await reloadCustomProviders();
 			return { providers: customModels.list(), list: await providers() };
 		}
+		case "custom_provider_get":
+			return customModels.get(String(cmd.providerId ?? ""));
 		case "custom_provider_models":
 			return customModels.discover(String(cmd.baseUrl ?? ""), String(cmd.apiKey ?? ""));
 

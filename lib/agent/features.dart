@@ -445,6 +445,14 @@ class Features extends ChangeNotifier {
     ];
   }
 
+  // Custom providers ------------------------------------------------------------
+  /// Fetches one custom provider including its raw API key (for editing).
+  Future<CustomProviderInfo?> getCustomProvider(String providerId) async {
+    final r = await client.call<Map>('custom_provider_get', {'providerId': providerId});
+    if (r == null) return null;
+    return CustomProviderInfo((r as Map).cast<String, dynamic>());
+  }
+
   // Background runs & schedules -------------------------------------------------
   Future<void> refreshRuns() async => _applyRuns(_m(await client.call('runs')));
   Future<RunInfo> enqueue(String prompt, {String? dir, String? title}) async {
