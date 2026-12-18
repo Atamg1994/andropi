@@ -459,7 +459,7 @@ async function proxyStart() {
 			output: "This copy of the app has no Linux container yet. Install the container, then the kit.",
 		};
 	}
-	const has = await shellRun("test -f /opt/cpanel/boot.sh && echo yes || echo no", 20000);
+	const has = await shellRun("test -f /opt/cpanel/panel.py && echo yes || echo no", 20000);
 	if (!has.output.includes("yes")) {
 		return {
 			...(await proxyStatus()),
@@ -467,12 +467,33 @@ async function proxyStart() {
 			output: "The panel is not installed in this container. Press «Install kit» above to add it (panel + ECPA + skills).",
 		};
 	}
-	const r = await shellRun("sh /opt/cpanel/boot.sh 2>&1 | tail -30", 120000);
+	// Start ECPA if not running, then start panel and wait up to 30s (like cp-panel).
+	const r = await shellRun(
+		`sh -c '
+		if ! curl -fsS -o /dev/null -m 2 http://127.0.0.1:9317/ 2>/dev/null; then
+		  /usr/local/bin/ecpa-web >/dev/null 2>&1
+		fi
+		setsid nohup python3 /opt/cpanel/panel.py --port 8720 >>/var/log/cpanel-boot.log 2>&1 </dev/null &
+		n=0
+		while [ "$n" -lt 30 ]; do
+		  sleep 1
+		  if curl -fsS -o /dev/null -m 2 http://127.0.0.1:8720/ 2>/dev/null; then
+		    echo 0 >/opt/cpanel/boot.fails 2>/dev/null
+		    echo "Panel is up: http://127.0.0.1:8720/"
+		    exit 0
+		  fi
+		n=$((n + 1))
+		done
+		echo "Panel did not answer in 30s"
+		exit 1
+		' 2>&1`,
+		120000,
+	);
 	const after = await proxyStatus();
 	return {
 		...after,
 		ok: r.ok && after.panel,
-		output: r.output || (after.panel ? "Panel is up: http://127.0.0.1:8720/" : "boot.sh finished but nothing answers on 8720."),
+		output: r.output || (after.panel ? "Panel is up: http://127.0.0.1:8720/" : "Panel did not answer in 30s"),
 	};
 }
 
