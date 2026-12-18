@@ -18,6 +18,7 @@ import 'kit.dart';
 import 'illustration.dart';
 import 'mesh.dart';
 import 'new_chat_sheet.dart';
+import 'preview_screen.dart';
 import 'repos_screen.dart';
 import 'settings_hub.dart';
 import 'settings_screen.dart';
@@ -61,6 +62,8 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // The preview's «open in browser» button needs the bridge to Android.
+    HtmlPreviewScreen.openExternal = (url) => agent.client.openUrl(url);
     final f = agent.features;
     subs
       ..add(agent.client.records.where((r) => r['type'] == 'launch').listen((_) => _takeLaunch()))

@@ -12,6 +12,11 @@ import 'theme.dart';
 class HtmlPreviewScreen extends StatefulWidget {
   const HtmlPreviewScreen({super.key, required this.title, required this.source, this.baseDir, this.live, this.url});
 
+  /// Opens a URL in the phone's browser. The app sets this once at startup
+  /// (`HomeShell`), because the preview is opened from screens that have no
+  /// handle on the agent.
+  static Future<void> Function(String url)? openExternal;
+
   /// A running server to show instead of HTML source (dev servers on localhost).
   final String? url;
 
@@ -50,7 +55,12 @@ class HtmlPreviewScreen extends StatefulWidget {
 
 class _HtmlPreviewScreenState extends State<HtmlPreviewScreen> {
   late final WebViewController controller;
+  final _urlCtrl = TextEditingController();
+  final _urlFocus = FocusNode();
   String? loaded;
+  String? _url;
+  bool _canBack = false;
+  bool _canForward = false;
   Timer? debounce;
   bool loading = true;
 
@@ -62,10 +72,19 @@ class _HtmlPreviewScreenState extends State<HtmlPreviewScreen> {
       ..setBackgroundColor(Colors.white)
       ..setNavigationDelegate(
         NavigationDelegate(
-          onPageStarted: (_) => setState(() => loading = true),
+          onPageStarted: (url) {
+            if (mounted) setState(() => loading = true);
+            _setUrl(url);
+          },
           onPageFinished: (_) {
-            setState(() => loading = false);
+            if (mounted) setState(() => loading = false);
             _fixTargets();
+            _syncNav();
+          },
+          onUrlChange: (change) {
+            final url = change.url;
+            if (url != null) _setUrl(url);
+            _syncNav();
           },
         ),
       );
@@ -78,10 +97,62 @@ class _HtmlPreviewScreenState extends State<HtmlPreviewScreen> {
     _reload();
   }
 
+  /// Keeps the address field showing where the page actually is, unless the
+  /// user is typing in it right now.
+  void _setUrl(String url) {
+    if (url == _url) return;
+    _url = url;
+    if (!mounted) return;
+    setState(() {
+      if (!_urlFocus.hasFocus) _urlCtrl.text = url;
+    });
+  }
+
+  /// Back/forward are what a browser shows: ask the WebView what it can do.
+  Future<void> _syncNav() async {
+    try {
+      final back = await controller.canGoBack();
+      final forward = await controller.canGoForward();
+      final url = await controller.currentUrl();
+      if (!mounted) return;
+      setState(() {
+        _canBack = back;
+        _canForward = forward;
+        if (url != null && url.isNotEmpty) {
+          _url = url;
+          if (!_urlFocus.hasFocus) _urlCtrl.text = url;
+        }
+      });
+    } catch (_) {}
+  }
+
+  /// Address the user typed: bare hosts get https, anything else loads as is.
+  void _go(String input) {
+    var text = input.trim();
+    if (text.isEmpty) return;
+    if (!text.contains('://')) text = 'https://$text';
+    final uri = Uri.tryParse(text);
+    if (uri == null) return;
+    _urlFocus.unfocus();
+    controller.loadRequest(uri);
+  }
+
+  Future<void> _openExternal() async {
+    final url = (_url ?? '').trim().isNotEmpty ? _url!.trim() : _urlCtrl.text.trim();
+    if (url.isEmpty || url.startsWith('about:')) return;
+    final open = HtmlPreviewScreen.openExternal;
+    if (open == null) return;
+    try {
+      await open(url);
+    } catch (_) {}
+  }
+
   @override
   void dispose() {
     widget.live?.removeListener(_onSourceChanged);
     debounce?.cancel();
+    _urlCtrl.dispose();
+    _urlFocus.dispose();
     super.dispose();
   }
 
@@ -173,10 +244,68 @@ class _HtmlPreviewScreenState extends State<HtmlPreviewScreen> {
           const SizedBox(width: 4),
         ],
         bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(2),
-          child: loading
-              ? LinearProgressIndicator(minHeight: 2, color: p.muted, backgroundColor: p.border)
-              : Divider(height: 2, thickness: 1, color: p.border),
+          preferredSize: const Size.fromHeight(47),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              // Browser-style row: back, forward, address, open in the phone's browser.
+              Container(
+                height: 45,
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: Row(
+                  children: [
+                    IconButton(
+                      tooltip: 'Back',
+                      icon: const Icon(LucideIcons.chevronLeft, size: 22),
+                      onPressed: _canBack
+                          ? () async {
+                              await controller.goBack();
+                              await _syncNav();
+                            }
+                          : null,
+                    ),
+                    IconButton(
+                      tooltip: 'Forward',
+                      icon: const Icon(LucideIcons.chevronRight, size: 22),
+                      onPressed: _canForward
+                          ? () async {
+                              await controller.goForward();
+                              await _syncNav();
+                            }
+                          : null,
+                    ),
+                    Expanded(
+                      child: TextField(
+                        controller: _urlCtrl,
+                        focusNode: _urlFocus,
+                        keyboardType: TextInputType.url,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        textInputAction: TextInputAction.go,
+                        onSubmitted: _go,
+                        style: const TextStyle(fontFamily: mono, fontSize: 12.5),
+                        decoration: InputDecoration(
+                          isDense: true,
+                          hintText: 'Адрес',
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                          suffixIcon: IconButton(
+                            tooltip: 'Открыть в браузере',
+                            icon: const Icon(LucideIcons.externalLink, size: 17),
+                            onPressed: _openExternal,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                ),
+              ),
+              loading
+                  ? LinearProgressIndicator(minHeight: 2, color: p.muted, backgroundColor: p.border)
+                  : Divider(height: 2, thickness: 1, color: p.border),
+            ],
+          ),
         ),
       ),
       // Hybrid composition lets Android draw the WebView itself. The default
