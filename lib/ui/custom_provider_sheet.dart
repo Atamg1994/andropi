@@ -213,6 +213,8 @@ class _CustomProviderSheetState extends State<_CustomProviderSheet> {
       bool simple = false,
       bool secret = false,
       TextInputType? type,
+      bool obscure = false,
+      VoidCallback? onToggleObscure,
     }) =>
         Padding(
           padding: const EdgeInsets.only(bottom: 10),
@@ -231,7 +233,7 @@ class _CustomProviderSheetState extends State<_CustomProviderSheet> {
               suffixIcon: secret
                   ? IconButton(
                       icon: Icon(obscure ? LucideIcons.eye : LucideIcons.eyeOff, size: 18),
-                      onPressed: () => setState(() => obscure = !obscure),
+                      onPressed: onToggleObscure ?? () => setState(() => obscure = !obscure),
                     )
                   : null,
             ),
@@ -277,6 +279,17 @@ class _CustomProviderSheetState extends State<_CustomProviderSheet> {
                 loading: loadingKey,
                 obscure: obscure,
                 onToggle: () => setState(() => obscure = !obscure),
+              ),
+              const SizedBox(height: 8),
+              field(
+                apiKey,
+                'API key (новый)',
+                hint: editing && widget.provider?.hasKey == true
+                    ? 'Оставь пустым, чтобы оставить текущий'
+                    : 'Введите API-ключ или оставьте пустым',
+                secret: true,
+                obscure: obscure,
+                onToggleObscure: () => setState(() => obscure = !obscure),
               ),
               const SizedBox(height: 6),
               Text('Stored on this device in models.json and never included in backups.', style: text.bodySmall),
