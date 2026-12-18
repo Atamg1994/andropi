@@ -63,7 +63,10 @@ class _HtmlPreviewScreenState extends State<HtmlPreviewScreen> {
       ..setNavigationDelegate(
         NavigationDelegate(
           onPageStarted: (_) => setState(() => loading = true),
-          onPageFinished: (_) => setState(() => loading = false),
+          onPageFinished: (_) {
+            setState(() => loading = false);
+            _fixTargets();
+          },
         ),
       );
     final platform = controller.platform;
@@ -80,6 +83,34 @@ class _HtmlPreviewScreenState extends State<HtmlPreviewScreen> {
     widget.live?.removeListener(_onSourceChanged);
     debounce?.cancel();
     super.dispose();
+  }
+
+  /// Pages built for a browser open things in another tab (`target="_blank"`,
+  /// `window.open`); a WebView has no tabs, so those clicks look dead. Point
+  /// every one of them back at this view.
+  void _fixTargets() {
+    controller
+        .runJavaScript('''
+      (() => {
+        const fix = () => document.querySelectorAll('a[target], form[target], area[target]').forEach((el) => {
+          const t = (el.getAttribute('target') || '').toLowerCase();
+          if (t && t !== '_self') el.setAttribute('target', '_self');
+        });
+        fix();
+        if (window.__andropiNav) return;
+        window.__andropiNav = true;
+        const open = window.open;
+        window.open = (url) => { if (url) location.href = String(url); return null; };
+        window.__andropiOpen = open;
+        try {
+          new MutationObserver(fix).observe(document.documentElement, {
+            childList: true, subtree: true, attributes: true, attributeFilter: ['target'],
+          });
+        } catch (e) {}
+        document.addEventListener('click', fix, true);
+      })();
+    ''')
+        .catchError((Object _) {});
   }
 
   void _onSourceChanged() {

@@ -84,7 +84,36 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     f.refreshRuns().catchError((_) {});
     agent.client.requestNotifications().catchError((_) {});
     // The app may have been opened by a share, the widget or the tile.
-    WidgetsBinding.instance.addPostFrameCallback((_) => _takeLaunch());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _takeLaunch();
+      _askStorage();
+    });
+  }
+
+  /// Shared storage is optional, but the agent needs it to touch projects
+  /// outside its own folder, so ask once instead of hiding the setting.
+  Future<void> _askStorage() async {
+    if (Appearance.instance.storageAsked) return;
+    try {
+      final a = await agent.client.storageAccess();
+      if (!mounted || !a.available || a.granted) return;
+      Appearance.instance.markStorageAsked();
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: const Text('Allow file access'),
+          content: const Text(
+            'AndroPI keeps its work in its own folder. Grant "All files access" so the agent can read and write your '
+            'projects in Documents, Download and on the SD card.',
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Not now')),
+            FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Allow')),
+          ],
+        ),
+      );
+      if (ok == true) await agent.client.requestStorageAccess();
+    } catch (_) {}
   }
 
   @override

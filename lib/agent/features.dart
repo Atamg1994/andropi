@@ -428,6 +428,8 @@ class Features extends ChangeNotifier {
   Future<Map<String, dynamic>> proxyStatus() async => _m(await client.call('proxy_status'));
   Future<Map<String, dynamic>> proxyStart() async => _m(await client.call('proxy_start'));
   Future<Map<String, dynamic>> proxyStop() async => _m(await client.call('proxy_stop'));
+  /// The ECPA web password and the API key the local endpoint expects.
+  Future<Map<String, dynamic>> proxySecrets() async => _m(await client.call('proxy_secrets'));
 
   Future<List<SlashCommand>> slashCommands() async {
     final r = _m(await client.call('slash_commands'));

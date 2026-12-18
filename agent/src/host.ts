@@ -388,10 +388,20 @@ function probePort(port: number, timeout = 600): Promise<boolean> {
 	});
 }
 
-/** Runs a command in the agent's shell (the container when one is enabled). */
+/**
+ * The shell for panel commands: the container's `box` whenever this copy has
+ * one, even while it is not set as the agent's shell — the panel and ECPA only
+ * exist inside the container, so `/system/bin/sh` would always come up empty.
+ */
+function proxyShell(): string {
+	const box = container.shellPath;
+	if (box && existsSync(box)) return box;
+	return settingsManager.getShellPath() ?? "/system/bin/sh";
+}
+
 function shellRun(command: string, timeout = 30000): Promise<{ ok: boolean; output: string }> {
 	return new Promise((resolve) => {
-		const shell = settingsManager.getShellPath() ?? "/system/bin/sh";
+		const shell = proxyShell();
 		let output = "";
 		let child: ReturnType<typeof spawn>;
 		try {
@@ -431,6 +441,58 @@ async function proxyStatus() {
 		container: box,
 		installed,
 	};
+}
+
+/** One JSON GET on loopback; null when nothing answers or the answer is not JSON. */
+async function httpJson(url: string, ms = 4000): Promise<any | null> {
+	try {
+		const res = await fetch(url, { signal: AbortSignal.timeout(ms) });
+		if (!res.ok) return null;
+		return await res.json();
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * The two secrets the user has to type somewhere else: the ECPA web password
+ * that signs in to the proxy UI, and the API key the local endpoint expects.
+ * The panel knows both (`/_cp/ecpa`, `/_cp/models`); without a panel we read
+ * the files of our own container. Services may live in another copy of the app
+ * (the panel answers on the same loopback ports either way).
+ */
+async function proxySecrets() {
+	const ecpa = await httpJson("http://127.0.0.1:8720/_cp/ecpa");
+	const models = await httpJson("http://127.0.0.1:8720/_cp/models");
+	let password = String(ecpa?.password ?? "");
+	let apiKey = "";
+	let baseUrl = "http://127.0.0.1:8317/v1";
+	let model = "";
+	const take = (id: string, prov: any) => {
+		const url = String(prov?.baseUrl ?? "");
+		if (id !== "local" && !url.includes(":8317")) return;
+		apiKey = String(prov?.apiKey ?? apiKey);
+		if (url) baseUrl = url.replace(/\/+$/, "");
+		const first = Array.isArray(prov?.models) ? prov.models[0] : null;
+		if (first?.id) model = String(first.id);
+	};
+	for (const [id, prov] of Object.entries((models?.providers ?? {}) as Record<string, any>)) take(id, prov);
+
+	if (!password) {
+		const rootfs = process.env.ANDROPI_ROOTFS ?? "";
+		if (rootfs) {
+			try {
+				password = readFileSync(join(rootfs, "opt/ecpa/webui-password.txt"), "utf8").trim();
+			} catch {}
+		}
+	}
+	if (!apiKey) {
+		try {
+			const cfg = JSON.parse(readFileSync(join(agentDir, "models.json"), "utf8"));
+			for (const [id, prov] of Object.entries((cfg?.providers ?? {}) as Record<string, any>)) take(id, prov);
+		} catch {}
+	}
+	return { password, apiKey, baseUrl, model, panelUp: !!ecpa, apiUrl: "http://127.0.0.1:8317/v1" };
 }
 
 async function reloadCustomProviders() {
@@ -860,6 +922,8 @@ async function handle(cmd: Command): Promise<unknown> {
 		// Control panel and the ECPA proxy it (with the checkpoint cleaner) owns.
 		case "proxy_status":
 			return proxyStatus();
+		case "proxy_secrets":
+			return proxySecrets();
 		case "proxy_start": {
 			const box = container.status(settingsManager.getShellPath());
 			if (!box.installed) throw new Error("Linux container is not installed");

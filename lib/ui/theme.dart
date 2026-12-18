@@ -137,6 +137,7 @@ class Appearance extends ValueNotifier<ThemeMode> {
       accent = ((saved['accent'] as num?)?.toInt() ?? 0).clamp(0, accentChoices.length - 1);
       language = saved['language'] as String? ?? 'en';
       appLock = saved['appLock'] == true;
+      storageAsked = saved['storageAsked'] == true;
     } catch (_) {}
   }
 
@@ -149,6 +150,8 @@ class Appearance extends ValueNotifier<ThemeMode> {
   int accent = 0;
   String language = 'en';
   bool appLock = false;
+  /// The "allow file access" question was already put to the user once.
+  bool storageAsked = false;
 
   void set(ThemeMode mode) {
     value = mode;
@@ -171,6 +174,11 @@ class Appearance extends ValueNotifier<ThemeMode> {
     notifyListeners();
   }
 
+  void markStorageAsked() {
+    storageAsked = true;
+    _save();
+  }
+
   void _save() {
     try {
       _file.writeAsStringSync(
@@ -182,6 +190,7 @@ class Appearance extends ValueNotifier<ThemeMode> {
           'accent': accent,
           'language': language,
           'appLock': appLock,
+          'storageAsked': storageAsked,
         }),
       );
     } catch (_) {}

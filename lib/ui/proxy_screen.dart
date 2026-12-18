@@ -29,9 +29,12 @@ class ProxyScreen extends StatefulWidget {
 
 class _ProxyScreenState extends State<ProxyScreen> {
   Map<String, dynamic>? _status;
+  Map<String, dynamic>? _secrets;
   String? _note;
   bool _busy = false;
   bool _loaded = false;
+  bool _showPw = false;
+  bool _showKey = false;
 
   AgentController get agent => widget.agent;
 
@@ -45,9 +48,11 @@ class _ProxyScreenState extends State<ProxyScreen> {
   Future<void> _probe() async {
     try {
       final s = await agent.features.proxyStatus();
+      final k = await agent.features.proxySecrets().catchError((_) => <String, dynamic>{});
       if (mounted) {
         setState(() {
           _status = s;
+          _secrets = k;
           _loaded = true;
         });
       }
@@ -83,6 +88,43 @@ class _ProxyScreenState extends State<ProxyScreen> {
   }
 
   bool _up(String key) => _status?[key] == true;
+
+  String _secret(String key) => (_secrets?[key] ?? '').toString();
+
+  /// Adds the local proxy as a custom endpoint with the key and model list it
+  /// already has, so the models show up in the picker of this copy of the app.
+  Future<void> _addProxyEndpoint() async {
+    final baseUrl = _secret('baseUrl').isEmpty ? 'http://127.0.0.1:$_apiPort/v1' : _secret('baseUrl');
+    final apiKey = _secret('apiKey');
+    setState(() {
+      _busy = true;
+      _note = null;
+    });
+    try {
+      final list = await agent.discoverModels(baseUrl: baseUrl, apiKey: apiKey);
+      await agent.saveCustomProvider({
+        'name': 'ECPA proxy',
+        'baseUrl': baseUrl,
+        'api': 'openai-completions',
+        'apiKey': apiKey,
+        'models': [
+          for (final m in list) {'id': m['id'], 'name': m['name'] ?? m['id']},
+        ],
+      });
+      if (mounted) {
+        setState(() => _note = 'ECPA proxy added with ${list.length} model${list.length == 1 ? '' : 's'}');
+      }
+    } catch (e) {
+      if (mounted) setState(() => _note = '$e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _copy(String what, String value) async {
+    await Clipboard.setData(ClipboardData(text: value));
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$what copied')));
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -207,6 +249,50 @@ class _ProxyScreenState extends State<ProxyScreen> {
                   ),
                 ),
                 const SizedBox(height: 18),
+                const SectionLabel('Keys'),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: SurfaceCard(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _secretRow(
+                          context,
+                          label: 'ECPA web password',
+                          hint: 'Signs in to http://127.0.0.1:$_ecpaPort/',
+                          value: _secret('password'),
+                          shown: _showPw,
+                          onToggle: () => setState(() => _showPw = !_showPw),
+                        ),
+                        const SizedBox(height: 14),
+                        _secretRow(
+                          context,
+                          label: 'API key',
+                          hint: 'Bearer token for the local endpoint',
+                          value: _secret('apiKey'),
+                          shown: _showKey,
+                          onToggle: () => setState(() => _showKey = !_showKey),
+                        ),
+                        const SizedBox(height: 14),
+                        OutlinedButton.icon(
+                          onPressed: _busy || !_up('api') ? null : _addProxyEndpoint,
+                          icon: const Icon(LucideIcons.plugZap, size: 16),
+                          label: const Text('Use as custom endpoint'),
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 14),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        Text(
+                          'The panel running on this phone hands these out; that copy of the app keeps the ECPA config in its own container.',
+                          style: text.bodySmall?.copyWith(color: p.faint),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 18),
                 SectionLabel(
                   'Custom APIs',
                   trailing: TextButton.icon(
@@ -265,6 +351,50 @@ class _ProxyScreenState extends State<ProxyScreen> {
           },
         ),
       ),
+    );
+  }
+
+  Widget _secretRow(
+    BuildContext context, {
+    required String label,
+    required String hint,
+    required String value,
+    required bool shown,
+    required VoidCallback onToggle,
+  }) {
+    final p = context.palette;
+    final text = Theme.of(context).textTheme;
+    final known = value.isNotEmpty;
+    final mask = known && !shown ? '${value.substring(0, value.length < 3 ? value.length : 3)}••••••' : value;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(child: Text(label, style: text.bodyMedium)),
+            if (known) ...[
+              IconButton(
+                tooltip: shown ? 'Hide' : 'Show',
+                visualDensity: VisualDensity.compact,
+                icon: Icon(shown ? LucideIcons.eyeOff : LucideIcons.eye, size: 18),
+                onPressed: onToggle,
+              ),
+              IconButton(
+                tooltip: 'Copy',
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(LucideIcons.copy, size: 18),
+                onPressed: () => _copy(label, value),
+              ),
+            ],
+          ],
+        ),
+        SelectableText(
+          known ? mask : '—',
+          style: text.bodySmall?.copyWith(fontFamily: 'mono', fontSize: 12.5),
+        ),
+        const SizedBox(height: 4),
+        Text(hint, style: text.bodySmall?.copyWith(color: p.faint)),
+      ],
     );
   }
 
