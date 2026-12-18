@@ -35,6 +35,10 @@ const NO_KEY = "not-needed";
 export interface CustomModel {
 	id: string;
 	name?: string;
+	/** The model accepts image input (screenshots, attachments). */
+	images?: boolean;
+	/** The model supports thinking/reasoning (pi shows the thinking selector). */
+	reasoning?: boolean;
 }
 
 export interface CustomProviderInput {
@@ -49,7 +53,7 @@ export interface CustomProviderInput {
 	maxTokens?: number;
 	/** The provider's models accept image input. */
 	images?: boolean;
-	models: { id: string; name?: string }[];
+	models: { id: string; name?: string; images?: boolean; reasoning?: boolean }[];
 }
 
 export interface CustomProvider {
@@ -66,7 +70,14 @@ export interface CustomProvider {
 	apiKey?: string;
 }
 
-type ModelJson = { id: string; name?: string; contextWindow?: number; maxTokens?: number; input?: string[] };
+type ModelJson = {
+	id: string;
+	name?: string;
+	reasoning?: boolean;
+	input?: string[];
+	contextWindow?: number;
+	maxTokens?: number;
+};
 type ProviderJson = { name?: string; baseUrl?: string; api?: string; apiKey?: string; models?: ModelJson[] };
 type ModelsJson = { providers?: Record<string, ProviderJson>; [key: string]: unknown };
 
@@ -96,6 +107,16 @@ export class CustomModels {
 		writeFileSync(this.file, `${JSON.stringify(config, null, 2)}\n`, "utf8");
 	}
 
+	/** Maps a stored model to its app-facing shape (capability flags included). */
+	private static modelInfo(m: ModelJson): CustomModel {
+		return {
+			id: m.id,
+			name: m.name ?? m.id,
+			images: (m.input ?? []).includes("image"),
+			reasoning: m.reasoning === true,
+		};
+	}
+
 	/** Every endpoint models.json defines, ours or hand-written; sorted by name. */
 	list(): CustomProvider[] {
 		let config: ModelsJson;
@@ -114,7 +135,7 @@ export class CustomModels {
 				hasKey: !!entry.apiKey && entry.apiKey !== NO_KEY,
 				images: (entry.models ?? []).some((m) => (m.input ?? []).includes("image")),
 				owned: id.startsWith(OWN_PREFIX),
-				models: (entry.models ?? []).map((m) => ({ id: m.id, name: m.name ?? m.id })),
+				models: (entry.models ?? []).map(CustomModels.modelInfo),
 			}))
 			.sort((a, b) => a.name.localeCompare(b.name));
 	}
@@ -150,7 +171,9 @@ export class CustomModels {
 			const maxTokens = Number(input.maxTokens);
 			if (Number.isFinite(contextWindow) && contextWindow > 0) model.contextWindow = Math.round(contextWindow);
 			if (Number.isFinite(maxTokens) && maxTokens > 0) model.maxTokens = Math.round(maxTokens);
-			if (input.images) model.input = ["text", "image"];
+			// Per-model flags win; the provider-wide `images` acts as the default.
+			if (raw.images ?? input.images) model.input = ["text", "image"];
+			if (raw.reasoning === true) model.reasoning = true;
 			models.push(model);
 		}
 		if (!models.length) {
@@ -180,7 +203,7 @@ export class CustomModels {
 			hasKey: apiKey !== NO_KEY,
 			images: models.some((m) => (m.input ?? []).includes("image")),
 			owned: id.startsWith(OWN_PREFIX),
-			models: models.map((m) => ({ id: m.id, name: m.name ?? m.id })),
+			models: models.map(CustomModels.modelInfo),
 		};
 	}
 
@@ -209,7 +232,7 @@ export class CustomModels {
 			hasKey: !!entry.apiKey && entry.apiKey !== NO_KEY,
 			images: (entry.models ?? []).some((m) => (m.input ?? []).includes("image")),
 			owned: providerId.startsWith(OWN_PREFIX),
-			models: (entry.models ?? []).map((m) => ({ id: m.id, name: m.name ?? m.id })),
+			models: (entry.models ?? []).map(CustomModels.modelInfo),
 			apiKey: entry.apiKey && entry.apiKey !== NO_KEY ? entry.apiKey : "",
 		};
 	}

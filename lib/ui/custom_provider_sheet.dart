@@ -30,17 +30,24 @@ class _CustomProviderSheet extends StatefulWidget {
   State<_CustomProviderSheet> createState() => _CustomProviderSheetState();
 }
 
+class _ModelRow {
+  _ModelRow({required this.id, this.name = '', this.images = false, this.reasoning = false});
+  String id;
+  String name;
+  bool images;
+  bool reasoning;
+}
+
 class _CustomProviderSheetState extends State<_CustomProviderSheet> {
   final name = TextEditingController();
   final baseUrl = TextEditingController();
   final apiKey = TextEditingController();
-  final models = TextEditingController();
   final contextWindow = TextEditingController();
   final maxTokens = TextEditingController();
 
   String api = 'openai-completions';
   List<CustomApiInfo> apis = const [];
-  bool images = false;
+  List<_ModelRow> _models = [];
   bool obscure = true;
   bool busy = false;
   bool fetching = false;
@@ -52,11 +59,10 @@ class _CustomProviderSheetState extends State<_CustomProviderSheet> {
     super.initState();
     final provider = widget.provider;
     api = provider?.api ?? 'openai-completions';
-    images = provider?.images ?? false;
     if (provider != null) {
       name.text = provider.name;
       baseUrl.text = provider.baseUrl;
-      models.text = provider.modelIds.join('\n');
+      _models = [for (final m in provider.models) _ModelRow(id: m.id, name: m.name == m.id ? '' : m.name, images: m.images, reasoning: m.reasoning)];
       _loadApiKey(provider.id);
     }
     widget.agent.loadCustomApis().then((list) {
@@ -79,30 +85,15 @@ class _CustomProviderSheetState extends State<_CustomProviderSheet> {
 
   @override
   void dispose() {
-    for (final c in [name, baseUrl, apiKey, models, contextWindow, maxTokens]) {
+    for (final c in [name, baseUrl, apiKey, contextWindow, maxTokens]) {
       c.dispose();
     }
     super.dispose();
   }
 
-  List<Map<String, String>> _parsedModels() {
-    final out = <Map<String, String>>[];
-    final seen = <String>{};
-    for (final line in models.text.split(RegExp(r'[\n,]+'))) {
-      final trimmed = line.trim();
-      if (trimmed.isEmpty) continue;
-      final parts = trimmed.split('|');
-      final id = parts.first.trim();
-      if (id.isEmpty || !seen.add(id)) continue;
-      final label = parts.length > 1 ? parts.sublist(1).join('|').trim() : '';
-      out.add({if (label.isNotEmpty) 'name': label, 'id': id});
-    }
-    return out;
-  }
-
   Future<void> _save() async {
-    final parsed = _parsedModels();
-    if (name.text.trim().isEmpty || baseUrl.text.trim().isEmpty || parsed.isEmpty) {
+    final rows = [for (final m in _models) if (m.id.trim().isNotEmpty) m];
+    if (name.text.trim().isEmpty || baseUrl.text.trim().isEmpty || rows.isEmpty) {
       setState(() => error = 'Name, base URL and at least one model are required.');
       return;
     }
@@ -120,10 +111,17 @@ class _CustomProviderSheetState extends State<_CustomProviderSheet> {
         'baseUrl': baseUrl.text.trim(),
         'api': api,
         'apiKey': apiKey.text.trim(),
-        'images': images,
         if (window != null && window > 0) 'contextWindow': window,
         if (output != null && output > 0) 'maxTokens': output,
-        'models': parsed,
+        'models': [
+          for (final m in rows)
+            {
+              'id': m.id.trim(),
+              if (m.name.trim().isNotEmpty) 'name': m.name.trim(),
+              'images': m.images,
+              'reasoning': m.reasoning,
+            },
+        ],
       });
       if (mounted) Navigator.of(context).pop(true);
     } catch (e) {
@@ -182,22 +180,47 @@ class _CustomProviderSheetState extends State<_CustomProviderSheet> {
       fetching = true;
       error = null;
     });
+    List<Map<String, String>> found;
     try {
-      final found = await widget.agent.discoverModels(baseUrl: url, apiKey: apiKey.text.trim());
-      final lines = [
-        for (final m in found)
-          (m['name'] as String? ?? '').isEmpty || m['name'] == m['id']
-              ? '${m['id']}'
-              : '${m['id']} | ${m['name']}',
+      final list = await widget.agent.discoverModels(baseUrl: url, apiKey: apiKey.text.trim());
+      found = [
+        for (final m in list)
+          if ((m['id'] as String? ?? '').trim().isNotEmpty) {'id': (m['id'] as String).trim(), 'name': (m['name'] as String? ?? '').trim()},
       ];
-      if (!mounted) return;
-      setState(() => models.text = lines.join('\n'));
-      if (lines.isEmpty) setState(() => error = 'The server listed no models.');
     } catch (e) {
       if (mounted) setState(() => error = '$e');
+      return;
     } finally {
       if (mounted) setState(() => fetching = false);
     }
+    if (!mounted) return;
+    if (found.isEmpty) {
+      setState(() => error = 'The server listed no models.');
+      return;
+    }
+    // Checkbox pick, like the panel: existing models keep their flags.
+    final picked = await showDialog<List<_ModelRow>>(
+      context: context,
+      builder: (context) => _ModelPickDialog(found: found, existing: _models),
+    );
+    if (picked == null || !mounted) return;
+    setState(() => _models = picked);
+  }
+
+  Future<void> _editModel([_ModelRow? row]) async {
+    final result = await showDialog<_ModelRow>(
+      context: context,
+      builder: (_) => _ModelEditDialog(row: row),
+    );
+    if (result == null || !mounted) return;
+    setState(() {
+      if (row != null) {
+        final i = _models.indexOf(row);
+        if (i >= 0) _models[i] = result;
+      } else if (!_models.any((m) => m.id == result.id)) {
+        _models.add(result);
+      }
+    });
   }
 
   @override
@@ -294,27 +317,53 @@ class _CustomProviderSheetState extends State<_CustomProviderSheet> {
               const SizedBox(height: 6),
               Text('Stored on this device in models.json and never included in backups.', style: text.bodySmall),
               const SizedBox(height: 16),
-              field(
-                models,
-                'Models (one per line: id or id | name)',
-                hint: 'qwen2.5-coder:7b | Qwen Coder\nllama3.1:8b',
-                lines: 4,
-                simple: true,
-                type: TextInputType.multiline,
-              ),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton.icon(
-                  onPressed: fetching ? null : _fetch,
-                  icon: fetching
-                      ? const SizedBox.square(
-                          dimension: 14,
-                          child: CircularProgressIndicator(strokeWidth: 1.8),
-                        )
-                      : const Icon(LucideIcons.download, size: 16),
-                  label: Text(fetching ? 'Asking the server...' : 'Fetch models from the server'),
+              Text('Модели (${_models.length})', style: text.titleSmall),
+              const SizedBox(height: 6),
+              if (_models.isEmpty)
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(border: Border.all(color: p.border), borderRadius: BorderRadius.circular(10)),
+                  child: Text('Добавь модель вручную или скачай список с сервера.', style: text.bodySmall?.copyWith(color: p.faint)),
+                )
+              else
+                Container(
+                  decoration: BoxDecoration(border: Border.all(color: p.border), borderRadius: BorderRadius.circular(10)),
+                  child: Column(
+                    children: [
+                      for (final m in _models)
+                        _ModelTile(
+                          row: m,
+                          onEdit: () => _editModel(m),
+                          onDelete: () => setState(() => _models.remove(m)),
+                        ),
+                    ],
+                  ),
                 ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: fetching ? null : _fetch,
+                      icon: fetching
+                          ? const SizedBox.square(dimension: 14, child: CircularProgressIndicator(strokeWidth: 1.8))
+                          : const Icon(LucideIcons.download, size: 16),
+                      label: Text(fetching ? 'Запрос к серверу…' : 'Скачать с сервера'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () => _editModel(),
+                      icon: const Icon(LucideIcons.plus, size: 16),
+                      label: const Text('Добавить'),
+                    ),
+                  ),
+                ],
               ),
+              const SizedBox(height: 10),
+              Text('🖼 — принимает картинки, 🧠 — поддерживает ресинг. Нажми на модель, чтобы отредактировать.', style: text.bodySmall?.copyWith(color: p.faint)),
               const SizedBox(height: 6),
               Row(
                 children: [
@@ -338,13 +387,6 @@ class _CustomProviderSheetState extends State<_CustomProviderSheet> {
                     ),
                   ),
                 ],
-              ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text('Image input', style: text.titleSmall),
-                subtitle: Text('Let attachments and screenshots reach this endpoint', style: text.bodySmall),
-                value: images,
-                onChanged: (v) => setState(() => images = v),
               ),
               if (error != null) ...[
                 const SizedBox(height: 4),
@@ -438,4 +480,203 @@ class _Busy extends StatelessWidget {
     dimension: 16,
     child: CircularProgressIndicator(strokeWidth: 2),
   );
+}
+
+/// One model row: id, capability toggles, delete. Tapping the row opens the
+/// full editor (name, id, flags).
+class _ModelTile extends StatelessWidget {
+  const _ModelTile({required this.row, required this.onEdit, required this.onDelete, required this.onToggleImages, required this.onToggleReasoning});
+  final _ModelRow row;
+  final VoidCallback onEdit;
+  final VoidCallback onDelete;
+  final VoidCallback onToggleImages;
+  final VoidCallback onToggleReasoning;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return ListTile(
+      dense: true,
+      onTap: onEdit,
+      title: Text(row.id, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontFamily: mono, fontSize: 13.5)),
+      subtitle: row.name.isEmpty ? null : Text(row.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IconButton(
+            tooltip: 'Картинки',
+            visualDensity: VisualDensity.compact,
+            icon: Icon(LucideIcons.images, size: 18, color: row.images ? p.success : p.faint),
+            onPressed: onToggleImages,
+          ),
+          IconButton(
+            tooltip: 'Ресинг',
+            visualDensity: VisualDensity.compact,
+            icon: Icon(LucideIcons.brain, size: 18, color: row.reasoning ? p.success : p.faint),
+            onPressed: onToggleReasoning,
+          ),
+          IconButton(
+            tooltip: 'Удалить',
+            visualDensity: VisualDensity.compact,
+            icon: Icon(LucideIcons.trash2, size: 17, color: p.faint),
+            onPressed: onDelete,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Checkbox pick of what the server answered, like the panel's model window.
+/// Models already in the list keep their capability flags.
+class _ModelPickDialog extends StatefulWidget {
+  const _ModelPickDialog({required this.found, required this.existing});
+  final List<Map<String, String>> found;
+  final List<_ModelRow> existing;
+
+  @override
+  State<_ModelPickDialog> createState() => _ModelPickDialogState();
+}
+
+class _ModelPickDialogState extends State<_ModelPickDialog> {
+  late final Map<String, bool> _checked;
+
+  @override
+  void initState() {
+    super.initState();
+    _checked = {for (final m in widget.found) m['id']!: true};
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return AlertDialog(
+      title: const Text('Выбрать модели'),
+      contentPadding: const EdgeInsets.fromLTRB(0, 12, 0, 0),
+      content: SizedBox(
+        width: 420,
+        height: 380,
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            for (final m in widget.found)
+              CheckboxListTile(
+                dense: true,
+                value: _checked[m['id']],
+                controlAffinity: ListTileControlAffinity.leading,
+                title: Text(m['id']!, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontFamily: mono, fontSize: 13)),
+                subtitle: (m['name']?.isNotEmpty ?? false) && m['name'] != m['id'] ? Text(m['name']!, maxLines: 1, overflow: TextOverflow.ellipsis) : null,
+                onChanged: (v) => setState(() => _checked[m['id']!] = v ?? false),
+              ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Отмена')),
+        FilledButton(
+          onPressed: () {
+            final flags = {for (final m in widget.existing) m.id: m};
+            Navigator.of(context).pop([
+              for (final m in widget.found)
+                if (_checked[m['id']] ?? false)
+                  _ModelRow(
+                    id: m['id']!,
+                    name: flags[m['id']!]?.name ?? (m['name'] != m['id'] ? (m['name'] ?? '') : ''),
+                    images: flags[m['id']!]?.images ?? false,
+                    reasoning: flags[m['id']!]?.reasoning ?? false,
+                  ),
+            ]);
+          },
+          child: const Text('Добавить'),
+        ),
+      ],
+    );
+  }
+}
+
+/// Add or edit one model: id, display name, image input, reasoning.
+class _ModelEditDialog extends StatefulWidget {
+  const _ModelEditDialog({this.row});
+  final _ModelRow? row;
+
+  @override
+  State<_ModelEditDialog> createState() => _ModelEditDialogState();
+}
+
+class _ModelEditDialogState extends State<_ModelEditDialog> {
+  late final TextEditingController _id;
+  late final TextEditingController _name;
+  late bool _images;
+  late bool _reasoning;
+
+  @override
+  void initState() {
+    super.initState();
+    _id = TextEditingController(text: widget.row?.id ?? '');
+    _name = TextEditingController(text: widget.row?.name ?? '');
+    _images = widget.row?.images ?? false;
+    _reasoning = widget.row?.reasoning ?? false;
+  }
+
+  @override
+  void dispose() {
+    _id.dispose();
+    _name.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(widget.row == null ? 'Новая модель' : 'Правка модели'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: _id,
+              autofocus: widget.row == null,
+              autocorrect: false,
+              enableSuggestions: false,
+              style: const TextStyle(fontFamily: mono, fontSize: 13.5),
+              decoration: const InputDecoration(labelText: 'ID модели', hintText: 'qwen2.5-coder:7b'),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _name,
+              autocorrect: false,
+              enableSuggestions: false,
+              decoration: const InputDecoration(labelText: 'Название (необязательно)', hintText: 'Qwen Coder'),
+            ),
+            const SizedBox(height: 4),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Картинки'),
+              subtitle: const Text('Модель принимает изображения'),
+              value: _images,
+              onChanged: (v) => setState(() => _images = v),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Ресинг'),
+              subtitle: const Text('Модель поддерживает мышление'),
+              value: _reasoning,
+              onChanged: (v) => setState(() => _reasoning = v),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Отмена')),
+        FilledButton(
+          onPressed: () {
+            final id = _id.text.trim();
+            if (id.isEmpty) return;
+            Navigator.of(context).pop(_ModelRow(id: id, name: _name.text.trim(), images: _images, reasoning: _reasoning));
+          },
+          child: const Text('Сохранить'),
+        ),
+      ],
+    );
+  }
 }

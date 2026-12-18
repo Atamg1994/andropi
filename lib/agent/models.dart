@@ -39,10 +39,22 @@ class CustomProviderInfo {
   bool get hasKey => json['hasKey'] == true;
   bool get images => json['images'] == true;
   String? get apiKey => json['apiKey'] as String?;
-  List<String> get modelIds =>
-      ((json['models'] as List?) ?? const []).map((m) => (m as Map)['id'] as String? ?? '').where((s) => s.isNotEmpty).toList();
+  List<CustomModelInfo> get models =>
+      ((json['models'] as List?) ?? const []).map((m) => CustomModelInfo(m as Map)).toList();
+  List<String> get modelIds => [for (final m in models) m.id].where((s) => s.isNotEmpty).toList();
 
   String get summary => hasKey ? 'API key · $baseUrl' : 'No key needed · $baseUrl';
+}
+
+/// One model of a custom endpoint, with its capability flags.
+class CustomModelInfo {
+  CustomModelInfo(this.json);
+  final Map<String, dynamic> json;
+
+  String get id => json['id'] as String? ?? '';
+  String get name => json['name'] as String? ?? id;
+  bool get images => json['images'] == true;
+  bool get reasoning => json['reasoning'] == true;
 }
 
 /// The API shapes pi implements; the app offers exactly these.
