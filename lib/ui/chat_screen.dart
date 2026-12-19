@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../agent/agent_controller.dart';
+import '../agent/drafts.dart';
 import '../agent/models.dart';
 import '../agent/features.dart';
 import 'i18n.dart';
@@ -56,7 +57,13 @@ class _ChatScreenState extends State<ChatScreen> {
   final attachments = <Attachment>[];
   List<SlashCommand>? slash;
 
+  /// Which chat the composer currently belongs to; its text is kept in
+  /// [ChatDrafts] so switching chats does not lose it.
+  String draftKey = '';
+
   AgentController get agent => widget.agent;
+
+  String get _key => agent.sessionFile ?? 'new';
 
   /// "/par" while typing a command name; null otherwise.
   String? get _slashQuery {
@@ -69,17 +76,25 @@ class _ChatScreenState extends State<ChatScreen> {
   void initState() {
     super.initState();
     agent.addListener(_onAgentChanged);
+    draftKey = _key;
     final prompt = widget.initialPrompt;
     if (prompt != null) {
       input.text = prompt;
       input.selection = TextSelection.collapsed(offset: prompt.length);
       WidgetsBinding.instance.addPostFrameCallback((_) => focus.requestFocus());
+    } else {
+      final draft = ChatDrafts.get(draftKey);
+      if (draft.isNotEmpty) {
+        input.text = draft;
+        input.selection = TextSelection.collapsed(offset: draft.length);
+      }
     }
     scroll.addListener(() {
       if (!scroll.hasClients || dragging) return;
       if (_atBottom != followBottom) setState(() => followBottom = _atBottom);
     });
     input.addListener(() {
+      ChatDrafts.save(draftKey, input.text);
       if (_slashQuery != null && slash == null) _loadSlash();
       setState(() {});
     });
@@ -115,6 +130,22 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   void _onAgentChanged() {
+    final key = _key;
+    if (key != draftKey) {
+      // Another chat was opened: park this composer's text and restore the
+      // text that belongs to the chat being shown.
+      ChatDrafts.save(draftKey, input.text);
+      draftKey = key;
+      final draft = ChatDrafts.get(key);
+      if (draft != input.text) {
+        // Next frame: the controller may notify while a build is in flight.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || draftKey != key) return;
+          input.text = draft;
+          input.selection = TextSelection.collapsed(offset: draft.length);
+        });
+      }
+    }
     final grew = agent.entries.length != lastCount;
     lastCount = agent.entries.length;
     if (followBottom || grew && agent.entries.lastOrNull is UserEntry) _jumpToBottom();
@@ -254,8 +285,22 @@ class _ChatScreenState extends State<ChatScreen> {
     }
     try {
       final points = await agent.features.forkPoints();
-      if (userIndex >= points.length) throw 'This message cannot be edited';
-      final entryId = points[userIndex].entryId;
+      // Fork points follow the whole session branch, while the transcript may
+      // show fewer messages (compaction, rewinds). Align from the newest
+      // message instead of counting from the top, then confirm by text.
+      final visible = agent.entries.whereType<UserEntry>().length;
+      var at = points.length - 1 - (visible - 1 - userIndex);
+      if (at < 0 || at >= points.length) throw 'This message cannot be edited';
+      String flat(String s) => s.trim().replaceAll(RegExp(r'\s+'), ' ');
+      if (flat(points[at].text) != flat(entry.text)) {
+        for (var k = at; k >= 0; k--) {
+          if (flat(points[k].text) == flat(entry.text)) {
+            at = k;
+            break;
+          }
+        }
+      }
+      final entryId = points[at].entryId;
       final text = action == 'edit' ? await agent.editMessage(entryId) : await agent.forkAt(entryId);
       _prefill(text.isEmpty ? entry.text : text);
     } catch (e) {

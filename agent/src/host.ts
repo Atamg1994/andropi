@@ -89,6 +89,19 @@ const guard = new Guard({
 // ---------------------------------------------------------------------------
 // Output
 
+/** Plain text of a user message, from string or content-part form. */
+function userText(msg: any): string {
+	const c = msg?.content;
+	if (typeof c === "string") return c;
+	if (Array.isArray(c)) {
+		return c
+			.filter((p) => p && p.type === "text" && typeof p.text === "string")
+			.map((p) => p.text as string)
+			.join("\n");
+	}
+	return "";
+}
+
 function send(record: object) {
 	process.stdout.write(`${JSON.stringify(record)}\n`);
 }
@@ -809,8 +822,16 @@ async function handle(cmd: Command): Promise<unknown> {
 			return state();
 
 		// Editing and forking the conversation.
-		case "fork_points":
-			return s.getUserMessagesForForking();
+		case "fork_points": {
+			// Only messages on the current branch: the whole file also holds
+			// abandoned branches, which shifted every index after a rewind.
+			const path = s.sessionManager.getBranch() as any[];
+			const list = path
+				.filter((e) => e?.type === "message" && e?.message?.role === "user")
+				.map((e) => ({ entryId: e.id as string, text: userText(e.message) }))
+				.filter((p) => p.text);
+			return list.length ? list : s.getUserMessagesForForking();
+		}
 		case "edit_message": {
 			// Moves back to just before that message; the text returns for editing.
 			const r = await s.navigateTree(cmd.entryId, {});
