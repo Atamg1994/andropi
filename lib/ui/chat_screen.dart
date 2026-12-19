@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -58,12 +60,44 @@ class _ChatScreenState extends State<ChatScreen> {
   List<SlashCommand>? slash;
 
   /// Which chat the composer currently belongs to; its text is kept in
-  /// [ChatDrafts] so switching chats does not lose it.
+  /// [ChatDrafts] and mirrored to the host so it survives a restart.
   String draftKey = '';
+  Timer? draftTimer;
 
   AgentController get agent => widget.agent;
 
-  String get _key => agent.sessionFile ?? 'new:${agent.cwd}';
+  /// A chat's own id is there from the moment the session exists, unlike the
+  /// session file path, which may still be empty when the screen opens.
+  String get _key => agent.sessionId ?? agent.sessionFile ?? 'new:${agent.cwd}';
+
+  /// A key that is not a real chat id yet (the state had not arrived).
+  static bool _placeholder(String k) => k.startsWith('new:') || k.startsWith('/');
+
+  /// Writes the composer text where it will still be found later.
+  void _saveDraft(String key, String text) {
+    if (key.isEmpty) return;
+    ChatDrafts.save(key, text);
+    draftTimer?.cancel();
+    draftTimer = Timer(const Duration(milliseconds: 500), () {
+      agent.features.saveDraft(key, text).catchError((_) {});
+    });
+  }
+
+  void _restoreDraft(String key) {
+    final local = ChatDrafts.get(key);
+    if (local.isNotEmpty) {
+      input.text = local;
+      input.selection = TextSelection.collapsed(offset: local.length);
+      return;
+    }
+    // Ask the host: the app may have been restarted since this draft was typed.
+    agent.features.loadDraft(key).then((text) {
+      if (!mounted || draftKey != key || text.isEmpty || input.text.isNotEmpty) return;
+      ChatDrafts.save(key, text);
+      input.text = text;
+      input.selection = TextSelection.collapsed(offset: text.length);
+    }).catchError((_) {});
+  }
 
   /// "/par" while typing a command name; null otherwise.
   String? get _slashQuery {
@@ -83,18 +117,14 @@ class _ChatScreenState extends State<ChatScreen> {
       input.selection = TextSelection.collapsed(offset: prompt.length);
       WidgetsBinding.instance.addPostFrameCallback((_) => focus.requestFocus());
     } else {
-      final draft = ChatDrafts.get(draftKey);
-      if (draft.isNotEmpty) {
-        input.text = draft;
-        input.selection = TextSelection.collapsed(offset: draft.length);
-      }
+      _restoreDraft(draftKey);
     }
     scroll.addListener(() {
       if (!scroll.hasClients || dragging) return;
       if (_atBottom != followBottom) setState(() => followBottom = _atBottom);
     });
     input.addListener(() {
-      ChatDrafts.save(draftKey, input.text);
+      _saveDraft(draftKey, input.text);
       if (_slashQuery != null && slash == null) _loadSlash();
       setState(() {});
     });
@@ -107,6 +137,11 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   void dispose() {
+    draftTimer?.cancel();
+    if (draftKey.isNotEmpty && input.text.trim().isNotEmpty) {
+      ChatDrafts.save(draftKey, input.text);
+      agent.features.saveDraft(draftKey, input.text).catchError((_) {});
+    }
     agent.removeListener(_onAgentChanged);
     scroll.dispose();
     input.dispose();
@@ -132,18 +167,29 @@ class _ChatScreenState extends State<ChatScreen> {
   void _onAgentChanged() {
     final key = _key;
     if (key != draftKey) {
-      // Another chat was opened: park this composer's text and restore the
-      // text that belongs to the chat being shown.
-      ChatDrafts.save(draftKey, input.text);
+      // Another chat was opened, or the state that names this one just came in:
+      // park this text and restore the text of the chat now being shown.
+      final text = input.text;
+      _saveDraft(draftKey, text);
+      final sameChat = _placeholder(draftKey) || _placeholder(key);
       draftKey = key;
-      final draft = ChatDrafts.get(key);
-      if (draft != input.text) {
-        // Next frame: the controller may notify while a build is in flight.
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted || draftKey != key) return;
-          input.text = draft;
-          input.selection = TextSelection.collapsed(offset: draft.length);
-        });
+      if (sameChat && text.trim().isNotEmpty && ChatDrafts.get(key).isEmpty) {
+        // Only the key got more precise — the text belongs to this chat.
+        ChatDrafts.save(key, text);
+      } else {
+        final draft = ChatDrafts.get(key);
+        if (draft != text) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted || draftKey != key) return;
+            if (draft.isEmpty) {
+              if (input.text.isNotEmpty) return;
+              _restoreDraft(key);
+              return;
+            }
+            input.text = draft;
+            input.selection = TextSelection.collapsed(offset: draft.length);
+          });
+        }
       }
     }
     final grew = agent.entries.length != lastCount;

@@ -62,6 +62,35 @@ const TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls", "web_searc
 const agentDir = getAgentDir();
 const workspace = process.env.ANDROPI_WORKSPACE ?? process.cwd();
 const stateDir = join(agentDir, "andropi");
+// Unsent composer text per chat: leaving a chat or restarting the app must not
+// lose what was being typed.
+const draftsFile = join(stateDir, "drafts.json");
+let draftsCache: Record<string, string> | null = null;
+
+function draftMap(): Record<string, string> {
+	if (draftsCache) return draftsCache;
+	try {
+		const raw = JSON.parse(readFileSync(draftsFile, "utf8"));
+		draftsCache = raw && typeof raw === "object" ? (raw as Record<string, string>) : {};
+	} catch {
+		draftsCache = {};
+	}
+	return draftsCache;
+}
+
+function saveDraft(key: string, text: string) {
+	if (!key) return;
+	const map = draftMap();
+	if (text.trim()) map[key] = text;
+	else delete map[key];
+	try {
+		mkdirSync(dirname(draftsFile), { recursive: true });
+		writeFileSync(draftsFile, JSON.stringify(map));
+	} catch {
+		/* a lost draft is not worth failing the call */
+	}
+}
+
 
 let modelRuntime: ModelRuntime;
 let settingsManager: SettingsManager;
@@ -904,6 +933,11 @@ async function handle(cmd: Command): Promise<unknown> {
 		case "custom_provider_models":
 			return customModels.discover(String(cmd.baseUrl ?? ""), String(cmd.apiKey ?? ""));
 
+		case "draft_save":
+			saveDraft(String(cmd.key ?? ""), String(cmd.text ?? ""));
+			return null;
+		case "draft_get":
+			return { text: draftMap()[String(cmd.key ?? "")] ?? "" };
 		case "new_session":
 			return openSession(SessionManager.create(cmd.cwd ?? workspace));
 		case "sessions":
