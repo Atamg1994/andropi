@@ -311,6 +311,15 @@ class Features extends ChangeNotifier {
   }
 
   // Conversation editing ------------------------------------------------------
+  /// Unsent composer text, mirrored by the host (it owns <agentDir>/andropi).
+  Future<void> saveDraft(String key, String text) async {
+    try {
+      await client.call('draft_save', {'key': key, 'text': text});
+    } catch (_) {
+      /* the app keeps its own copy */
+    }
+  }
+
   /// User messages that can be returned to, each with the index of its message
   /// in the transcript list the app renders (see `messages`).
   Future<List<({String entryId, int index, String text})>> forkPoints() async =>

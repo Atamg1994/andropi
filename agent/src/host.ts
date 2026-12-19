@@ -63,6 +63,49 @@ const agentDir = getAgentDir();
 const workspace = process.env.ANDROPI_WORKSPACE ?? process.cwd();
 const stateDir = join(agentDir, "andropi");
 
+// Unsent composer text per chat (mirrored by the app); kept so a draft outlives
+// the screen and an app restart.
+const draftsFile = join(stateDir, "drafts.json");
+const draftsLog = join(stateDir, "drafts.log");
+
+function draftNote(line: string) {
+	try {
+		mkdirSync(dirname(draftsLog), { recursive: true });
+		writeFileSync(draftsLog, `${new Date().toISOString()} ${line}\n`, { flag: "a" });
+	} catch {
+		/* diagnostics must never break the call */
+	}
+}
+
+function saveDraft(key: string, text: string) {
+	if (!key) return;
+	let map: Record<string, string> = {};
+	try {
+		const raw = JSON.parse(readFileSync(draftsFile, "utf8"));
+		if (raw && typeof raw === "object") map = raw as Record<string, string>;
+	} catch {
+		/* first draft ever */
+	}
+	if (text.trim()) map[key] = text;
+	else delete map[key];
+	try {
+		mkdirSync(dirname(draftsFile), { recursive: true });
+		writeFileSync(draftsFile, JSON.stringify(map));
+		draftNote(`save ok key=${key} len=${text.length} file=${draftsFile}`);
+	} catch (e) {
+		draftNote(`save FAILED key=${key} file=${draftsFile} err=${String(e)}`);
+	}
+}
+
+function readDraft(key: string): string {
+	try {
+		const raw = JSON.parse(readFileSync(draftsFile, "utf8"));
+		return (raw && typeof raw === "object" && (raw as Record<string, string>)[key]) || "";
+	} catch {
+		return "";
+	}
+}
+
 let modelRuntime: ModelRuntime;
 let settingsManager: SettingsManager;
 let session: AgentSession | undefined;
@@ -904,6 +947,14 @@ async function handle(cmd: Command): Promise<unknown> {
 		case "custom_provider_models":
 			return customModels.discover(String(cmd.baseUrl ?? ""), String(cmd.apiKey ?? ""));
 
+		case "draft_save":
+			saveDraft(String(cmd.key ?? ""), String(cmd.text ?? ""));
+			return null;
+		case "draft_get":
+			return { text: readDraft(String(cmd.key ?? "")) };
+		case "draft_note":
+			draftNote(String(cmd.line ?? ""));
+			return null;
 		case "new_session":
 			return openSession(SessionManager.create(cmd.cwd ?? workspace));
 		case "sessions":

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -60,6 +62,7 @@ class _ChatScreenState extends State<ChatScreen> {
   /// Which chat the composer currently belongs to; its text is kept in
   /// [ChatDrafts] and mirrored to the host so it survives a restart.
   String draftKey = '';
+  Timer? draftTimer;
 
   AgentController get agent => widget.agent;
 
@@ -70,8 +73,16 @@ class _ChatScreenState extends State<ChatScreen> {
   /// A key that is not a real chat id yet (the state had not arrived).
   static bool _placeholder(String k) => k.startsWith('new:') || k.startsWith('/');
 
-  /// Writes the composer text where it will still be found later.
-  void _saveDraft(String key, String text) => ChatDrafts.save(key, text);
+  /// Writes the composer text where it will still be found later: in memory,
+  /// in the app's own file, and mirrored by the host.
+  void _saveDraft(String key, String text) {
+    ChatDrafts.save(key, text);
+    if (key.isEmpty) return;
+    draftTimer?.cancel();
+    draftTimer = Timer(const Duration(milliseconds: 400), () {
+      agent.features.saveDraft(key, text);
+    });
+  }
 
   void _restoreDraft(String key) {
     final draft = ChatDrafts.get(key);
@@ -91,7 +102,15 @@ class _ChatScreenState extends State<ChatScreen> {
   void initState() {
     super.initState();
     agent.addListener(_onAgentChanged);
-    ChatDrafts.init(agent.info['agentDir'] as String?);
+    ChatDrafts.init(
+      agent.info['agentDir'] as String?,
+      workspace: agent.info['workspace'] as String?,
+    );
+    // Diagnostics: proves which build is running and what paths it sees.
+    agent.client.call('draft_note', {
+      'line': 'dart init key=$_key agentDir=${agent.info['agentDir']} '
+          'workspace=${agent.info['workspace']} cwd=${agent.cwd}',
+    }).catchError((_) => null);
     draftKey = _key;
     final prompt = widget.initialPrompt;
     if (prompt != null) {
@@ -119,7 +138,11 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   void dispose() {
-    if (draftKey.isNotEmpty) ChatDrafts.save(draftKey, input.text);
+    draftTimer?.cancel();
+    if (draftKey.isNotEmpty) {
+      _saveDraft(draftKey, input.text);
+      agent.features.saveDraft(draftKey, input.text);
+    }
     ChatDrafts.flush();
     agent.removeListener(_onAgentChanged);
     scroll.dispose();

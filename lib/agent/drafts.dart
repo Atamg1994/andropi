@@ -14,8 +14,20 @@ class ChatDrafts {
   static bool _loaded = false;
   static Timer? _timer;
 
+  /// Diagnostics, written where the developer can read them.
+  static String? _debug;
+  static void note(String line) {
+    final d = _debug;
+    if (d == null) return;
+    try {
+      File(d).writeAsStringSync('${DateTime.now().toIso8601String()} $line\n', mode: FileMode.append);
+    } catch (_) {}
+  }
+
   /// [agentDir] is the agent's own folder (…/.pi/agent); the host reports it.
-  static void init(String? agentDir) {
+  static void init(String? agentDir, {String? workspace}) {
+    if (workspace != null && workspace.isNotEmpty) _debug = '$workspace/.andropi-drafts.log';
+    note('init agentDir=$agentDir');
     if (agentDir == null || agentDir.isEmpty || _path != null) return;
     _path = '$agentDir/andropi/drafts.json';
     _load();
@@ -43,6 +55,7 @@ class ChatDrafts {
 
   /// Remembers the text and schedules a write; empty text drops the draft.
   static void save(String key, String text) {
+    note('save key=$key empty=${key.isEmpty} len=${text.length} path=$_path');
     if (key.isEmpty) return;
     if (text.trim().isEmpty) {
       _text.remove(key);
@@ -63,8 +76,9 @@ class ChatDrafts {
       final f = File(path);
       if (!f.parent.existsSync()) f.parent.createSync(recursive: true);
       f.writeAsStringSync(jsonEncode(_text));
-    } catch (_) {
-      // Nothing to do: the draft is still in memory for this run.
+      note('flush ok path=$path keys=${_text.length}');
+    } catch (e) {
+      note('flush FAILED path=$path err=$e');
     }
   }
 }
