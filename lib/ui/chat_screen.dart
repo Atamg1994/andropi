@@ -63,7 +63,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   AgentController get agent => widget.agent;
 
-  String get _key => agent.sessionFile ?? 'new';
+  String get _key => agent.sessionFile ?? 'new:${agent.cwd}';
 
   /// "/par" while typing a command name; null otherwise.
   String? get _slashQuery {
@@ -285,12 +285,16 @@ class _ChatScreenState extends State<ChatScreen> {
     }
     try {
       final points = await agent.features.forkPoints();
-      // Fork points follow the whole session branch, while the transcript may
-      // show fewer messages (compaction, rewinds). Align from the newest
-      // message instead of counting from the top, then confirm by text.
-      final visible = agent.entries.whereType<UserEntry>().length;
-      var at = points.length - 1 - (visible - 1 - userIndex);
-      if (at < 0 || at >= points.length) throw 'This message cannot be edited';
+      // The host numbers the user messages it has (transcript order), so the
+      // message that was pressed is found by that number, not by guessing.
+      var at = points.indexWhere((p) => p.index == userIndex);
+      if (at < 0) {
+        // Fall back to counting from the newest message, then to its text.
+        final visible = agent.entries.whereType<UserEntry>().length;
+        final guess = points.length - 1 - (visible - 1 - userIndex);
+        at = guess >= 0 && guess < points.length ? guess : -1;
+      }
+      if (at < 0) throw 'This message cannot be edited';
       String flat(String s) => s.trim().replaceAll(RegExp(r'\s+'), ' ');
       if (flat(points[at].text) != flat(entry.text)) {
         for (var k = at; k >= 0; k--) {

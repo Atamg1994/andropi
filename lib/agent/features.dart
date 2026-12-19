@@ -311,10 +311,17 @@ class Features extends ChangeNotifier {
   }
 
   // Conversation editing ------------------------------------------------------
-  Future<List<({String entryId, String text})>> forkPoints() async =>
-      (await client.call<List>('fork_points'))
-          .map((e) => (entryId: (e as Map)['entryId'] as String, text: e['text'] as String))
-          .toList();
+  /// User messages that can be returned to, each with the index of its message
+  /// in the transcript list the app renders (see `messages`).
+  Future<List<({String entryId, int index, String text})>> forkPoints() async =>
+      (await client.call<List>('fork_points')).map((e) {
+        final m = e as Map;
+        return (
+          entryId: m['entryId'] as String,
+          index: (m['index'] as int?) ?? -1,
+          text: m['text'] as String,
+        );
+      }).toList();
 
   // Checkpoints ---------------------------------------------------------------
   Future<List<CheckpointInfo>> checkpoints({String? dir}) async =>

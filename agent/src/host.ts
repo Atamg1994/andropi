@@ -823,14 +823,22 @@ async function handle(cmd: Command): Promise<unknown> {
 
 		// Editing and forking the conversation.
 		case "fork_points": {
-			// Only messages on the current branch: the whole file also holds
-			// abandoned branches, which shifted every index after a rewind.
-			const path = s.sessionManager.getBranch() as any[];
-			const list = path
-				.filter((e) => e?.type === "message" && e?.message?.role === "user")
-				.map((e) => ({ entryId: e.id as string, text: userText(e.message) }))
-				.filter((p) => p.text);
-			return list.length ? list : s.getUserMessagesForForking();
+			// Exact ids for the user messages the transcript shows: walk the
+			// session projection (same source as `messages`) and number the
+			// user messages in order, matching the app's own list of them.
+			const proj = s.sessionManager.buildSessionProjection() as any;
+			const out: { entryId: string; index: number; text: string }[] = [];
+			let index = -1;
+			for (const pe of proj.entries ?? []) {
+				const src = pe?.sourceEntry;
+				for (const m of pe?.messages ?? []) {
+					if (m?.role !== "user") continue;
+					index++;
+					if (src?.id) out.push({ entryId: src.id as string, index, text: userText(m) });
+				}
+			}
+			if (out.length) return out;
+			return s.getUserMessagesForForking().map((p: any, i: number) => ({ ...p, index: i }));
 		}
 		case "edit_message": {
 			// Moves back to just before that message; the text returns for editing.
