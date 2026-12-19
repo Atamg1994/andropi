@@ -311,15 +311,6 @@ class Features extends ChangeNotifier {
   }
 
   // Conversation editing ------------------------------------------------------
-  /// Unsent composer text, kept by the host so it outlives the screen and even
-  /// an app restart.
-  Future<void> saveDraft(String key, String text) =>
-      client.call('draft_save', {'key': key, 'text': text});
-  Future<String> loadDraft(String key) async {
-    final r = await client.call<Map>('draft_get', {'key': key});
-    return (r['text'] as String?) ?? '';
-  }
-
   /// User messages that can be returned to, each with the index of its message
   /// in the transcript list the app renders (see `messages`).
   Future<List<({String entryId, int index, String text})>> forkPoints() async =>
