@@ -269,6 +269,8 @@ exec /bin/sh -c "$SVC_CMD"
 
 	/** The agent tool: one entry point for start/list/stop/logs. */
 	tool() {
+		// pi calls execute() without a receiver, so `this` is not the instance there.
+		const self = this;
 		return {
 			name: "service",
 			label: "Service",
@@ -291,13 +293,13 @@ exec /bin/sh -c "$SVC_CMD"
 				const action = String(params?.action ?? "list");
 				try {
 					if (action === "start") {
-						const r = this.start(String(params?.name ?? ""), String(params?.command ?? ""), params?.cwd ? String(params.cwd) : undefined);
+						const r = self.start(String(params?.name ?? ""), String(params?.command ?? ""), params?.cwd ? String(params.cwd) : undefined);
 						if (r.already) {
 							return text(`«${r.info.name}» already runs (pid ${r.info.pid}, up ${r.info.uptimeSec}s). Use action=stop first to restart it.`);
 						}
 						await sleep(600);
-						const now = this.records.find((x) => x.name === r.info.name);
-						const info = now ? this.info(now, 20) : r.info;
+						const now = self.records.find((x) => x.name === r.info.name);
+						const info = now ? self.info(now, 20) : r.info;
 						return text(
 							`Started «${info.name}» (pid ${info.pid}) in ${info.cwd}.\n` +
 								`It keeps running after the turn; the user can stop it in the app's dispatcher.\n` +
@@ -309,20 +311,20 @@ exec /bin/sh -c "$SVC_CMD"
 					if (action === "stop") {
 						const name = String(params?.name ?? "").trim();
 						if (!name) return text("Нужно имя: action=stop, name=web");
-						const info = await this.stop(this.cleanName(name) || name);
+						const info = await self.stop(self.cleanName(name) || name);
 						if (!info) return text(`Нет сервиса «${name}».`);
 						return text(`Stopped «${info.name}»${info.running ? " — still alive, try again" : ""}.`);
 					}
 					if (action === "logs") {
 						const name = String(params?.name ?? "").trim();
 						const lines = Math.min(Math.max(Number(params?.lines ?? 60) || 60, 1), 400);
-						const rec = this.records.find((r) => r.name === (this.cleanName(name) || name));
+						const rec = self.records.find((r) => r.name === (self.cleanName(name) || name));
 						if (!rec) return text(`Нет сервиса «${name}».`);
-						const body = this.logs(rec.name, lines);
-						const st = this.isRunning(rec) ? `running, pid ${rec.pid}` : `stopped (code ${rec.exitCode ?? "?"})`;
+						const body = self.logs(rec.name, lines);
+						const st = self.isRunning(rec) ? `running, pid ${rec.pid}` : `stopped (code ${rec.exitCode ?? "?"})`;
 						return text(`«${rec.name}» — ${st}\n${body || "(no output yet)"}`);
 					}
-					const list = this.list(20);
+					const list = self.list(20);
 					if (!list.length) return text("No services yet. Use action=start with name and command.");
 					const rows = list.map((s) => {
 						const state = s.running ? `running ${s.uptimeSec}s pid ${s.pid}` : `stopped (code ${s.exitCode ?? "?"})`;
