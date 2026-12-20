@@ -49,6 +49,29 @@ class ChangeSet {
   String get patch => json['patch'] as String? ?? '';
 }
 
+/// A long-running command the agent started (dev server, bot, watcher).
+class ServiceInfo {
+  ServiceInfo(this.json);
+  final Map<String, dynamic> json;
+  String get name => json['name'] as String;
+  String get command => json['command'] as String? ?? '';
+  String get cwd => json['cwd'] as String? ?? '';
+  String get log => json['log'] as String? ?? '';
+  int get pid => json['pid'] as int? ?? 0;
+  bool get running => json['running'] == true;
+  DateTime get startedAt => DateTime.fromMillisecondsSinceEpoch(json['startedAt'] as int? ?? 0);
+  int get uptimeSec => json['uptimeSec'] as int? ?? 0;
+  int? get exitCode => json['exitCode'] as int?;
+  String get tail => json['tail'] as String? ?? '';
+}
+
+class ServicesSnapshot {
+  ServicesSnapshot(this.json);
+  final Map<String, dynamic> json;
+  List<ServiceInfo> get items => _l(json['services']).map(ServiceInfo.new).toList();
+  int get running => json['running'] as int? ?? 0;
+}
+
 class GitFile {
   GitFile(this.json);
   final Map<String, dynamic> json;
@@ -480,6 +503,20 @@ class Features extends ChangeNotifier {
   Future<void> deleteSchedule(String id) async =>
       _applyRuns(_m(await client.call('schedule_delete', {'scheduleId': id})));
   Future<void> runScheduleNow(String id) async => _applyRuns(_m(await client.call('schedule_run', {'scheduleId': id})));
+
+  // Long-running commands the agent started ---------------------------------------
+  Future<ServicesSnapshot> services() async => ServicesSnapshot(_m(await client.call('services')));
+  Future<ServiceInfo> serviceStart(String name, String command, {String? cwd}) async => ServiceInfo(
+    _m(await client.call('service_start', {'name': name, 'command': command, 'cwd': ?cwd})),
+  );
+  Future<ServicesSnapshot> serviceStop(String name) async =>
+      ServicesSnapshot(_m(await client.call('service_stop', {'name': name})));
+  Future<ServicesSnapshot> serviceStopAll() async =>
+      ServicesSnapshot(_m(await client.call('service_stop_all', {})));
+  Future<ServicesSnapshot> serviceRemove(String name) async =>
+      ServicesSnapshot(_m(await client.call('service_remove', {'name': name})));
+  Future<String> serviceLogs(String name, {int lines = 160}) async =>
+      ((_m(await client.call('service_logs', {'name': name, 'lines': lines}))['log']) ?? '').toString();
 
   // MCP -------------------------------------------------------------------------
   Future<void> refreshMcp() async {

@@ -18,6 +18,16 @@ export interface GuardHooks {
 /** Tools that change nothing; never need approval and stay on in plan mode. */
 const READ_ONLY = new Set(["read", "grep", "find", "ls", "web_search", "web_fetch"]);
 
+/**
+ * `service` only changes the machine when it starts something: listing, logs
+ * and stop never need approval and must not trigger a checkpoint.
+ */
+function changesNothing(toolName: string, input: Record<string, unknown>): boolean {
+	if (READ_ONLY.has(toolName)) return true;
+	if (toolName === "service") return String(input.action ?? "") !== "start";
+	return false;
+}
+
 /** Commands worth a second look before they run. */
 const RISKY_BASH = [
 	/\brm\s+(-[a-z]*r|-[a-z]*f|--recursive|--force)/i,
@@ -44,6 +54,11 @@ function riskOf(toolName: string, input: Record<string, unknown>, cwd: string): 
 		if (path.startsWith("/") && !path.startsWith(cwd)) return "Writes outside the project folder";
 		return null;
 	}
+	if (toolName === "service") {
+		const cmd = String(input.command ?? "");
+		const hit = RISKY_BASH.find((re) => re.test(cmd));
+		return hit ? "This service command can delete data, publish or reach other machines" : null;
+	}
 	// Unknown/custom tools (MCP and friends) are treated as risky.
 	return toolName.startsWith("mcp_") ? "External tool from an MCP server" : null;
 }
@@ -51,6 +66,9 @@ function riskOf(toolName: string, input: Record<string, unknown>, cwd: string): 
 /** Summary line for the approval card. */
 function describe(toolName: string, input: Record<string, unknown>) {
 	if (toolName === "bash") return String(input.command ?? "");
+	if (toolName === "service") {
+		return [input.action, input.name, input.command].filter(Boolean).join(" ").slice(0, 400);
+	}
 	if (typeof input.path === "string") return input.path;
 	return JSON.stringify(input).slice(0, 400);
 }
@@ -99,7 +117,7 @@ export class Guard {
 			const input = event.input as Record<string, unknown>;
 			const cwd = this.hooks.cwd();
 
-			if (this.planMode && !READ_ONLY.has(event.toolName)) {
+			if (this.planMode && !changesNothing(event.toolName, input)) {
 				return {
 					block: true,
 					reason:
@@ -107,7 +125,7 @@ export class Guard {
 				};
 			}
 
-			const risk = this.mode === "ask_all" ? (READ_ONLY.has(event.toolName) ? null : "Approval required for every change") : this.mode === "ask_risky" ? riskOf(event.toolName, input, cwd) : null;
+			const risk = this.mode === "ask_all" ? (changesNothing(event.toolName, input) ? null : "Approval required for every change") : this.mode === "ask_risky" ? riskOf(event.toolName, input, cwd) : null;
 			if (risk) {
 				const head = event.toolName === "bash" ? String(input.command ?? "").trim().split(/\s+/).slice(0, 2).join(" ") : event.toolName;
 				const key = `${event.toolName}:${head}`;
@@ -118,7 +136,7 @@ export class Guard {
 			}
 
 			// First change in this run: snapshot so the user can undo the whole run.
-			if (!READ_ONLY.has(event.toolName) && !this.changedThisRun) {
+			if (!changesNothing(event.toolName, input) && !this.changedThisRun) {
 				this.changedThisRun = true;
 				await this.hooks.checkpoint(cwd, "Before the agent's changes").catch(() => {});
 			}

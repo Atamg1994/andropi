@@ -38,6 +38,7 @@ import { Integrations, type Log } from "./integrations.js";
 import { installLenientTools } from "./lenient.js";
 import { Mcp } from "./mcp.js";
 import { type RunSession, Runner } from "./runs.js";
+import { Services } from "./services.js";
 import { Skills } from "./skills.js";
 import { Subagents } from "./subagents.js";
 import { webTools } from "./web.js";
@@ -57,7 +58,7 @@ import {
 type Command = { id?: number; type: string; [key: string]: any };
 
 /** Built-in and app tools. Extension tools (subagent, ...) and MCP tools are added per session. */
-const TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls", "web_search", "web_fetch"];
+const TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls", "web_search", "web_fetch", "service"];
 
 const agentDir = getAgentDir();
 const workspace = process.env.ANDROPI_WORKSPACE ?? process.cwd();
@@ -76,6 +77,9 @@ let mcp: Mcp;
 let subagents: Subagents;
 const customModels = new CustomModels(agentDir);
 const tunnels = new Tunnels();
+// Long-running commands started by the agent (dev servers, bots): they live in
+// their own container session, so they outlive the turn and the app.
+const services = new Services(proxyShell, stateDir, () => session?.sessionManager.getCwd() ?? workspace);
 let unsubscribe: (() => void) | undefined;
 
 const guard = new Guard({
@@ -178,7 +182,7 @@ async function buildSession(sessionManager: SessionManager, opts: { interactive:
 		// before extensions get a chance to register their tools, which hides every
 		// extension tool (subagent, ...) from the model. The exact active set is applied
 		// below, once the extensions have loaded.
-		customTools: [...webTools(() => integrations.searchKeys()), ...mcpTools] as any,
+		customTools: [...webTools(() => integrations.searchKeys()), services.tool(), ...mcpTools] as any,
 	});
 	// App tools + MCP + whatever the extensions registered.
 	const extensionTools = result.session.extensionRunner.getAllRegisteredTools().map((t) => t.definition.name);
@@ -325,9 +329,14 @@ You are running inside AndroPI, an Android app, on the user's phone.
   same paths inside and out.
 - You have \`web_search\` and \`web_fetch\` tools. Use them before guessing how
   to install or use something, and to look up unfamiliar errors.
-- Dev servers: run them in the background (\`nohup npm run dev > dev.log 2>&1 &\`)
-  and print the URL (e.g. http://localhost:5173); the app offers a live
-  preview and a public link for any localhost port it sees.
+- Dev servers and anything else that must keep running: start it with the
+  \`service\` tool (action=start, name=web, command=\"npm run dev\"), never with
+  \`nohup ... &\` — a bash call runs in a container session that is torn down
+  when the call returns, so backgrounded commands die with it. Services live in
+  their own session, survive the turn and the app closing, and show up in the
+  app's dispatcher screen where the user can stop them. After starting one,
+  print its URL (e.g. http://localhost:5173); the app offers a live preview and
+  a public link for any localhost port it sees.
 - Some actions need the user's approval in the app; if one is declined, ask
   what they want instead rather than retrying.
 - There is no display server; do not try to open GUIs or browsers. The app can
@@ -1057,6 +1066,24 @@ async function handle(cmd: Command): Promise<unknown> {
 			return tunnels.list();
 		case "tunnels":
 			return tunnels.list();
+
+		// Services started by the agent (services.ts).
+		case "services":
+			return { services: services.list(20), running: services.runningCount() };
+		case "service_start":
+			return services.start(String(cmd.name ?? ""), String(cmd.command ?? ""), cmd.cwd ? String(cmd.cwd) : undefined).info;
+		case "service_stop": {
+			const info = await services.stop(String(cmd.name ?? ""));
+			return { services: services.list(20), running: services.runningCount(), stopped: info?.name ?? null };
+		}
+		case "service_stop_all": {
+			const n = await services.stopAll();
+			return { services: services.list(20), running: services.runningCount(), count: n };
+		}
+		case "service_logs":
+			return { log: services.logs(String(cmd.name ?? ""), Number(cmd.lines ?? 80) || 80) };
+		case "service_remove":
+			return { removed: services.remove(String(cmd.name ?? "")), services: services.list(20), running: services.runningCount() };
 		case "usage":
 			return usageSummary(join(agentDir, "sessions"), cmd.days ?? 30);
 

@@ -20,6 +20,7 @@ import 'mesh.dart';
 import 'new_chat_sheet.dart';
 import 'preview_screen.dart';
 import 'repos_screen.dart';
+import 'services_screen.dart';
 import 'settings_hub.dart';
 import 'settings_screen.dart';
 import 'skills_screen.dart';
@@ -503,12 +504,41 @@ class _HomeTab extends StatefulWidget {
 class _HomeTabState extends State<_HomeTab> {
   String category = 'All';
   late Future<List<SessionSummary>> recent = widget.agent.listSessions();
+  int _services = 0;
+  Timer? _svcTimer;
 
   AgentController get agent => widget.agent;
 
-  void _refresh() => setState(() {
-    recent = agent.listSessions();
-  });
+  @override
+  void initState() {
+    super.initState();
+    _countServices();
+    // Long commands the agent started keep running in the background; the
+    // badge has to know about them without a chat being open.
+    _svcTimer = Timer.periodic(const Duration(seconds: 4), (_) => _countServices());
+  }
+
+  @override
+  void dispose() {
+    _svcTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _countServices() async {
+    try {
+      final s = await agent.features.services();
+      if (mounted && s.running != _services) setState(() => _services = s.running);
+    } catch (_) {
+      /* host not ready yet */
+    }
+  }
+
+  void _refresh() {
+    setState(() {
+      recent = agent.listSessions();
+    });
+    _countServices();
+  }
 
   Future<void> _run(_Quick q) async {
     if (q.clone) {
@@ -569,6 +599,22 @@ class _HomeTabState extends State<_HomeTab> {
                         label: tr('Tasks'),
                         onTap: () =>
                             Navigator.of(context).push(MaterialPageRoute(builder: (_) => TasksScreen(agent: agent))),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Badge(
+                      isLabelVisible: _services > 0,
+                      label: Text('$_services'),
+                      backgroundColor: p.accent,
+                      child: _CircleButton(
+                        icon: LucideIcons.server,
+                        label: tr('Dispatcher'),
+                        onTap: () async {
+                          await Navigator.of(context).push(
+                            MaterialPageRoute(builder: (_) => ServicesScreen(agent: agent)),
+                          );
+                          _countServices();
+                        },
                       ),
                     ),
                     const SizedBox(width: 10),

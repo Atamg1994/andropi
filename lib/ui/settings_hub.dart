@@ -17,6 +17,7 @@ import 'network_screen.dart';
 import 'settings_screen.dart';
 import 'proxy_screen.dart';
 import 'skills_screen.dart';
+import 'services_screen.dart';
 import 'subagents_screen.dart';
 import 'tasks_screen.dart';
 import 'templates_screen.dart';
@@ -305,6 +306,13 @@ class _SettingsHubState extends State<SettingsHub> {
                     title: tr('Background tasks'),
                     subtitle: tr('Queue, parallel agents and schedules'),
                     onTap: () => _open(TasksScreen(agent: agent)),
+                  ),
+                  SettingsRow(
+                    icon: LucideIcons.server,
+                    color: const Color(0xFF14B8A6),
+                    title: tr('Dispatcher'),
+                    subtitle: tr('Long-running commands the agent started, with a stop button'),
+                    onTap: () => _open(ServicesScreen(agent: agent)),
                   ),
                   SettingsRow(
                     icon: LucideIcons.plug,
