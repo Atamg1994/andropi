@@ -20,10 +20,30 @@ class AgentService : Service() {
         private const val CHANNEL = "agent"
         private const val ID = 1
 
+        /** The agent is busy, or queued runs/schedules want the process kept. */
+        @Volatile private var working: String? = null
+
+        /** The floating bubble keeps the process in memory too. */
+        @Volatile private var bubble: Boolean = false
+
         fun setActive(context: Context, active: Boolean, text: String = "Agent is working") {
-            val intent = Intent(context, AgentService::class.java).putExtra("text", text)
-            if (active) context.startForegroundService(intent)
-            else context.stopService(intent)
+            working = if (active) text else null
+            push(context)
+        }
+
+        /** On/off for the bubble's half of the promise; the agent may still be busy. */
+        fun setBubble(context: Context, on: Boolean) {
+            bubble = on
+            push(context)
+        }
+
+        private fun push(context: Context) {
+            val text = working ?: if (bubble) "Keeping AndroPI in memory" else null
+            if (text != null) {
+                context.startForegroundService(Intent(context, AgentService::class.java).putExtra("text", text))
+            } else {
+                context.stopService(Intent(context, AgentService::class.java))
+            }
         }
     }
 

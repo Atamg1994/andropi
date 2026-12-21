@@ -57,6 +57,22 @@ class AgentClient {
   /// Keeps the app alive in the background (queued runs, schedules).
   Future<void> keepAlive(bool on, {String? text}) => _method.invokeMethod('keepAlive', {'on': on, 'text': text});
 
+  /// The floating bubble that keeps the app in memory while it is minimized:
+  /// whether the user wants it, whether "draw over other apps" is granted, and
+  /// whether the bubble is on screen right now.
+  Future<({bool enabled, bool granted, bool shown})> bubbleStatus() async {
+    final m = (await _method.invokeMethod<Map>('bubbleStatus'))!;
+    return (enabled: m['enabled'] == true, granted: m['granted'] == true, shown: m['shown'] == true);
+  }
+
+  /// Turns the bubble on; false when the overlay permission is missing.
+  Future<bool> bubbleEnable() async => (await _method.invokeMethod<bool>('bubbleEnable')) == true;
+
+  Future<void> bubbleDisable() => _method.invokeMethod('bubbleDisable');
+
+  /// Opens the system page where "draw over other apps" is granted.
+  Future<void> requestOverlayPermission() => _method.invokeMethod('bubblePermission');
+
   /// System speech recognizer; null when cancelled.
   Future<String?> listen({String? language}) => _method.invokeMethod<String>('listen', {'language': language});
 

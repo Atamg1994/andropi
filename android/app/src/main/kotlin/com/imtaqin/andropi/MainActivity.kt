@@ -208,12 +208,69 @@ class MainActivity : FlutterFragmentActivity() {
                         }
                         result.success(null)
                     }
+                    // The floating bubble that keeps the process alive in the background.
+                    "bubbleStatus" -> result.success(
+                        mapOf(
+                            "enabled" to bubblePrefs().getBoolean("enabled", false),
+                            "granted" to FloatingBubble.canDraw(this),
+                            "shown" to FloatingBubble.isShown(),
+                        )
+                    )
+                    "bubbleEnable" -> {
+                        bubblePrefs().edit().putBoolean("enabled", true).apply()
+                        result.success(applyBubble())
+                    }
+                    "bubbleDisable" -> {
+                        bubblePrefs().edit().putBoolean("enabled", false).apply()
+                        applyBubble()
+                        result.success(null)
+                    }
+                    "bubblePermission" -> {
+                        // The per-app page first; some ROMs (and virtual spaces) only
+                        // have the list of everything, so fall back to it.
+                        try {
+                            startActivity(
+                                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+                            )
+                        } catch (e: Exception) {
+                            try {
+                                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION))
+                            } catch (_: Exception) {
+                            }
+                        }
+                        result.success(null)
+                    }
                     else -> result.notImplemented()
                 }
             } catch (e: Exception) {
                 result.error("error", e.message, null)
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // The overlay permission may have been granted while we were away.
+        applyBubble()
+    }
+
+    private fun bubblePrefs() = getSharedPreferences("andropi_bubble", MODE_PRIVATE)
+
+    /**
+     * Shows or hides the bubble to match the saved choice, and tells the
+     * foreground service whether the bubble wants the process kept alive.
+     * Returns whether the bubble is actually on screen.
+     */
+    private fun applyBubble(): Boolean {
+        val wanted = bubblePrefs().getBoolean("enabled", false)
+        if (wanted && FloatingBubble.canDraw(this)) {
+            val ok = FloatingBubble.show(this)
+            AgentService.setBubble(this, ok)
+            return ok
+        }
+        FloatingBubble.hide(this)
+        AgentService.setBubble(this, false)
+        return false
     }
 
     @Deprecated("Deprecated in Java")

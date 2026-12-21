@@ -35,12 +35,16 @@ class SettingsHub extends StatefulWidget {
 
 class _SettingsHubState extends State<SettingsHub> {
   int? skillCount;
+  bool bubbleOn = false;
+  bool bubbleGranted = true;
+  bool bubbleBusy = false;
 
   AgentController get agent => widget.agent;
 
   @override
   void initState() {
     super.initState();
+    _loadBubble();
     final it = agent.integrations;
     it.refresh().catchError((_) {});
     it.refreshContainer().catchError((_) => it.container!);
@@ -56,6 +60,59 @@ class _SettingsHubState extends State<SettingsHub> {
     agent.integrations.skills().then((s) {
       if (mounted) setState(() => skillCount = s.length);
     }, onError: (_) {});
+  }
+
+  Future<void> _loadBubble() async {
+    try {
+      final s = await agent.client.bubbleStatus();
+      if (mounted) {
+        setState(() {
+          bubbleOn = s.enabled;
+          bubbleGranted = s.granted;
+        });
+      }
+    } catch (_) {
+      /* older build without the bubble */
+    }
+  }
+
+  Future<void> _setBubble(bool on) async {
+    setState(() => bubbleBusy = true);
+    try {
+      if (!on) {
+        await agent.client.bubbleDisable();
+        if (mounted) setState(() => bubbleOn = false);
+        return;
+      }
+      var s = await agent.client.bubbleStatus();
+      if (!s.granted) {
+        // Needs "draw over other apps" first; the switch stays off until granted.
+        await agent.client.requestOverlayPermission();
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(tr('Allow "display over other apps", then come back and turn it on'))),
+          );
+        }
+        return;
+      }
+      final ok = await agent.client.bubbleEnable();
+      s = await agent.client.bubbleStatus();
+      if (mounted) {
+        setState(() {
+          bubbleOn = ok && s.shown;
+          bubbleGranted = s.granted;
+        });
+        if (!ok) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(tr('This phone refused the floating window'))),
+          );
+        }
+      }
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+    } finally {
+      if (mounted) setState(() => bubbleBusy = false);
+    }
   }
 
   Future<void> _setAppLock(bool on) async {
@@ -300,6 +357,16 @@ class _SettingsHubState extends State<SettingsHub> {
               SectionLabel(tr('Automation')),
               SettingsGroup(
                 children: [
+                  SettingsRow(
+                    icon: LucideIcons.activity,
+                    color: const Color(0xFF1F6FEB),
+                    title: tr('Keep in memory'),
+                    subtitle: tr('Floating bubble over other apps: the agent is not unloaded when minimized'),
+                    trailing: bubbleBusy
+                        ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                        : Switch(value: bubbleOn, onChanged: _setBubble),
+                    onTap: () => _setBubble(!bubbleOn),
+                  ),
                   SettingsRow(
                     icon: LucideIcons.listTodo,
                     color: const Color(0xFF3E63DD),
