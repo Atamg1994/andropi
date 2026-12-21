@@ -44,7 +44,11 @@ Alpine: `apk add python3 py3-pip nodejs npm build-base`.
 ## Limits
 
 - You are root inside, but it is emulated (proot): no kernel modules, no
-  systemd/services, no Docker, no mounting. Run servers in the foreground or
-  with `nohup ... &`.
+  systemd/services, no Docker, no mounting. A plain bash call runs the
+  container with `--kill-on-exit`, so a server started inside it (even with
+  `nohup ... &`) dies when the call returns: start anything that must stay up
+  with the `service` tool (action=start, name=web, command="npm run dev"), then
+  print its URL. It keeps running after the turn and shows up in the app's
+  Dispatcher, where the user can stop it.
 - Check the CPU with `uname -m` (aarch64, armv7l or x86_64) and pick matching downloads.
 - Processes are slower than native; avoid unbounded builds.

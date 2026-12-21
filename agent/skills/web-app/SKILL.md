@@ -6,7 +6,9 @@ description: Build polished web pages and small web apps the user can preview li
 # Web apps in AndroPI
 
 The app shows a live preview of any `.html` file you write with the write or
-edit tool (a Preview button on the tool call). Design for that.
+edit tool (a Preview button on the tool call). A code block that holds a URL
+also gets a Preview button, so a running server is one tap away. Design for
+that.
 
 ## Defaults
 
@@ -26,6 +28,14 @@ edit tool (a Preview button on the tool call). Design for that.
 If the user wants React/Vue/Svelte/Next, scaffold in the Linux container
 (see the linux-container skill), then build to static files (`dist/`, `out/`)
 so they can be previewed and deployed. Vite: `npm create vite@latest`.
+
+## Running it on a server
+
+For anything that needs a dev server or a build step, start it with the
+`service` tool (action=start) instead of a plain bash call — a backgrounded
+bash command dies when the call returns. Then print the bare URL on its own
+line (e.g. `http://localhost:5173`) so the chat shows a Preview button, and
+mention that the service can be stopped in the app's Dispatcher.
 
 ## Finish
 

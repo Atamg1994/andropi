@@ -17,6 +17,7 @@ import 'git_screen.dart';
 import 'kit.dart';
 import 'preview_screen.dart';
 import 'search_screen.dart';
+import 'services_screen.dart';
 import 'tasks_screen.dart';
 import 'theme.dart';
 import 'usage_screen.dart';
@@ -580,6 +581,13 @@ Future<void> showProjectTools(
                     title: tr('Background tasks'),
                     subtitle: tr('Queue, parallel agents and schedules'),
                     onTap: () => go(TasksScreen(agent: agent)),
+                  ),
+                  SettingsRow(
+                    icon: LucideIcons.server,
+                    color: const Color(0xFF14B8A6),
+                    title: tr('Dispatcher'),
+                    subtitle: tr('Servers and bots the agent left running'),
+                    onTap: () => go(ServicesScreen(agent: agent)),
                   ),
                   SettingsRow(
                     icon: LucideIcons.chartColumn,

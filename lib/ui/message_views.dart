@@ -218,7 +218,14 @@ class MarkdownText extends StatelessWidget {
       extensionSet: md.ExtensionSet.gitHubFlavored,
       builders: {'pre': _CodeBlockBuilder(context)},
       onTapLink: (text, href, title) {
-        if (href != null) Clipboard.setData(ClipboardData(text: href));
+        if (href == null) return;
+        // A link to a running server (localhost) is meant to be opened, not copied.
+        final bare = href.replaceFirst(RegExp(r'^https?://', caseSensitive: false), '');
+        if (_localRe.hasMatch(bare)) {
+          HtmlPreviewScreen.openUrl(context, title: bare, url: _withScheme(href));
+        } else {
+          Clipboard.setData(ClipboardData(text: href));
+        }
       },
       styleSheet: MarkdownStyleSheet.fromTheme(theme).copyWith(
         p: body,
@@ -249,6 +256,37 @@ class MarkdownText extends StatelessWidget {
   }
 }
 
+/// Addresses the app can open in its preview: loopback servers and http(s).
+final _httpRe = RegExp(r'^https?://\S+$', caseSensitive: false);
+final _localRe = RegExp(r'^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::\])(?::\d{2,5})?(?:/\S*)?$', caseSensitive: false);
+final _junkChars = RegExp('[\\s"\'`<>]');
+final _edgeJunk = RegExp('^[\\s"\'`]+|[\\s"\'`]+\$');
+
+/// A single address, nothing else: no spaces, quotes or angle brackets.
+bool _isAddress(String s) {
+  if (s.isEmpty || _junkChars.hasMatch(s)) return false;
+  return _httpRe.hasMatch(s) || _localRe.hasMatch(s);
+}
+
+/// The address a code block is about, if it is really about one: the whole
+/// block is an address, or a line is just an address (copied from tool output).
+String? _addressIn(String text) {
+  String strip(String s) => s.trim().replaceAll(_edgeJunk, '');
+  final whole = strip(text);
+  if (_isAddress(whole)) return whole;
+  for (final line in text.split('\n')) {
+    final l = strip(line);
+    if (_isAddress(l)) return l;
+  }
+  return null;
+}
+
+/// `localhost:5173` alone is not a URL a WebView will load.
+String _withScheme(String address) => address.toLowerCase().startsWith('http') ? address : 'http://$address';
+
+/// Title for the preview sheet: the address without the scheme.
+String _addressTitle(String address) => address.replaceFirst(RegExp(r'^https?://', caseSensitive: false), '');
+
 /// Fenced code: bordered, horizontally scrollable, with language and copy.
 class _CodeBlockBuilder extends MarkdownElementBuilder {
   _CodeBlockBuilder(this.context);
@@ -265,6 +303,9 @@ class _CodeBlockBuilder extends MarkdownElementBuilder {
     final text = (codeEl?.textContent ?? element.textContent).replaceFirst(RegExp(r'\n$'), '');
     final lang = (codeEl?.attributes['class'] ?? '').replaceFirst('language-', '');
     final previewable = const {'html', 'htm', 'svg'}.contains(lang.toLowerCase());
+    // A block that holds an address (the agent printed a dev server URL) gets a
+    // Preview button too, so the page opens without copying anything.
+    final address = previewable ? null : _addressIn(text);
     // Markdown rebuilds this subtree while streaming; the navigator outlives it.
     final navigator = Navigator.of(context);
     return CodeBox(
@@ -273,7 +314,13 @@ class _CodeBlockBuilder extends MarkdownElementBuilder {
       language: lang,
       onPreview: previewable
           ? () => HtmlPreviewScreen.open(navigator.context, title: 'Preview', source: () => text)
-          : null,
+          : address == null
+          ? null
+          : () => HtmlPreviewScreen.openUrl(
+              navigator.context,
+              title: _addressTitle(address),
+              url: _withScheme(address),
+            ),
     );
   }
 }
