@@ -124,7 +124,18 @@ object FloatingBubble {
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (dragged) savePosition(context, params.x, params.y)
+                    if (dragged && e.actionMasked == MotionEvent.ACTION_UP) {
+                        // Magnetic edge: the bubble never stays mid-screen; on release
+                        // it snaps flush to the nearest side and remembers the spot.
+                        val dm = bubble.resources.displayMetrics
+                        val left = params.x + sizePx / 2 < dm.widthPixels / 2
+                        params.x = if (left) 0 else dm.widthPixels - sizePx
+                        try {
+                            manager.updateViewLayout(bubble, params)
+                        } catch (_: Exception) {
+                        }
+                        savePosition(context, params.x, params.y)
+                    }
                     if (!dragged && !wasCollapsed && e.actionMasked == MotionEvent.ACTION_UP) openApp(context)
                     scheduleCollapse(bubble)
                     true
