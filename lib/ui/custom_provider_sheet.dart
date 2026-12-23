@@ -130,11 +130,37 @@ class _CustomProviderSheetState extends State<_CustomProviderSheet> {
   static const _defaultContextWindow = 128000;
   static const _defaultMaxTokens = 16384;
 
+  late final int _initialContextWindow;
+  late final int _initialMaxTokens;
+  Future<void>? _keyLoadFuture;
+
+  static int _pickDefaultLimit(Iterable<int?>? values, int fallback) {
+    if (values == null) return fallback;
+    final counts = <int, int>{};
+    for (final v in values) {
+      if (v != null && v > 0) counts[v] = (counts[v] ?? 0) + 1;
+    }
+    if (counts.isEmpty) return fallback;
+    var best = fallback;
+    var bestCount = -1;
+    counts.forEach((value, count) {
+      if (count > bestCount) {
+        best = value;
+        bestCount = count;
+      }
+    });
+    return best;
+  }
+
   @override
   void initState() {
     super.initState();
     final provider = widget.provider;
     api = provider?.api ?? 'openai-completions';
+    _initialContextWindow = _pickDefaultLimit(provider?.models.map((m) => m.contextWindow), _defaultContextWindow);
+    _initialMaxTokens = _pickDefaultLimit(provider?.models.map((m) => m.maxTokens), _defaultMaxTokens);
+    contextWindow.text = '$_initialContextWindow';
+    maxTokens.text = '$_initialMaxTokens';
     if (provider != null) {
       name.text = provider.name;
       baseUrl.text = provider.baseUrl;
@@ -150,7 +176,7 @@ class _CustomProviderSheetState extends State<_CustomProviderSheet> {
             compat: m.compat == null ? null : Map<String, Object>.from(m.compat!),
           ),
       ];
-      _loadApiKey(provider.id);
+      _keyLoadFuture = _loadApiKey(provider.id);
     }
     widget.agent.loadCustomApis().then((list) {
       if (mounted) setState(() => apis = list);
@@ -203,15 +229,23 @@ class _CustomProviderSheetState extends State<_CustomProviderSheet> {
         'maxTokens': output,
         'models': [
           for (final m in rows)
-            {
-              'id': m.id.trim(),
-              if (m.name.trim().isNotEmpty) 'name': m.name.trim(),
-              'images': m.images,
-              'reasoning': m.reasoning,
-              if (m.contextWindow != null && m.contextWindow! > 0) 'contextWindow': m.contextWindow,
-              if (m.maxTokens != null && m.maxTokens! > 0) 'maxTokens': m.maxTokens,
-              if (m.compat != null && m.compat!.isNotEmpty) 'compat': m.compat,
-            },
+            () {
+              final effWindow = (window != _initialContextWindow && (m.contextWindow == null || m.contextWindow == _initialContextWindow))
+                  ? window
+                  : m.contextWindow;
+              final effOutput = (output != _initialMaxTokens && (m.maxTokens == null || m.maxTokens == _initialMaxTokens))
+                  ? output
+                  : m.maxTokens;
+              return {
+                'id': m.id.trim(),
+                if (m.name.trim().isNotEmpty) 'name': m.name.trim(),
+                'images': m.images,
+                'reasoning': m.reasoning,
+                if (effWindow != null && effWindow > 0) 'contextWindow': effWindow,
+                if (effOutput != null && effOutput > 0) 'maxTokens': effOutput,
+                if (m.compat != null && m.compat!.isNotEmpty) 'compat': m.compat,
+              };
+            }(),
         ],
       });
       if (mounted) Navigator.of(context).pop(true);
@@ -261,6 +295,17 @@ class _CustomProviderSheetState extends State<_CustomProviderSheet> {
     }
   }
 
+  Future<List<Map<String, String>>> _discoverModelsList() async {
+    await _keyLoadFuture;
+    final list = await widget.agent.discoverModels(baseUrl: baseUrl.text.trim(), apiKey: apiKey.text.trim());
+    final seen = <String>{};
+    return [
+      for (final m in list)
+        if ((m['id'] as String? ?? '').trim().isNotEmpty && seen.add((m['id'] as String).trim()))
+          {'id': (m['id'] as String).trim(), 'name': (m['name'] as String? ?? '').trim()},
+    ];
+  }
+
   Future<void> _fetch() async {
     final url = baseUrl.text.trim();
     if (url.isEmpty) {
@@ -273,11 +318,7 @@ class _CustomProviderSheetState extends State<_CustomProviderSheet> {
     });
     List<Map<String, String>> found;
     try {
-      final list = await widget.agent.discoverModels(baseUrl: url, apiKey: apiKey.text.trim());
-      found = [
-        for (final m in list)
-          if ((m['id'] as String? ?? '').trim().isNotEmpty) {'id': (m['id'] as String).trim(), 'name': (m['name'] as String? ?? '').trim()},
-      ];
+      found = await _discoverModelsList();
     } catch (e) {
       if (mounted) setState(() => error = '$e');
       return;
@@ -289,19 +330,27 @@ class _CustomProviderSheetState extends State<_CustomProviderSheet> {
       setState(() => error = 'The server listed no models.');
       return;
     }
-    // Checkbox pick, like the panel: existing models keep their flags.
+    final apiLabel = apis.where((a) => a.id == api).map((a) => a.label).firstOrNull ?? api;
+    // Two-pane filterable pick, like the proxy panel: keeps existing models and all their flags/limits/compat intact.
     final picked = await showDialog<List<_ModelRow>>(
       context: context,
-      builder: (context) => _ModelPickDialog(found: found, existing: _models),
+      builder: (context) => _ModelPickDialog(
+        found: found,
+        existing: _models,
+        apiLabel: apiLabel,
+        onRefresh: _discoverModelsList,
+      ),
     );
     if (picked == null || !mounted) return;
     setState(() => _models = picked);
   }
 
   Future<void> _editModel([_ModelRow? row]) async {
+    final defWindow = int.tryParse(contextWindow.text.trim()) ?? _defaultContextWindow;
+    final defOutput = int.tryParse(maxTokens.text.trim()) ?? _defaultMaxTokens;
     final result = await showDialog<_ModelRow>(
       context: context,
-      builder: (_) => _ModelEditDialog(row: row),
+      builder: (_) => _ModelEditDialog(row: row, defaultContextWindow: defWindow, defaultMaxTokens: defOutput),
     );
     if (result == null || !mounted) return;
     setState(() {
@@ -329,6 +378,7 @@ class _CustomProviderSheetState extends State<_CustomProviderSheet> {
       TextInputType? type,
       bool obscure = false,
       VoidCallback? onToggleObscure,
+      ValueChanged<String>? onChanged,
     }) =>
         Padding(
           padding: const EdgeInsets.only(bottom: 10),
@@ -340,6 +390,7 @@ class _CustomProviderSheetState extends State<_CustomProviderSheet> {
             autocorrect: false,
             enableSuggestions: false,
             obscureText: secret && obscure,
+            onChanged: onChanged,
             style: simple ? const TextStyle(fontFamily: mono, fontSize: 13.5) : null,
             decoration: InputDecoration(
               labelText: label,
@@ -419,18 +470,29 @@ class _CustomProviderSheetState extends State<_CustomProviderSheet> {
                 )
               else
                 Container(
+                  constraints: const BoxConstraints(maxHeight: 300),
                   decoration: BoxDecoration(border: Border.all(color: p.border), borderRadius: BorderRadius.circular(10)),
-                  child: Column(
-                    children: [
-                      for (final m in _models)
-                        _ModelTile(
-                          row: m,
-                          onEdit: () => _editModel(m),
-                          onDelete: () => setState(() => _models.remove(m)),
-                          onToggleImages: () => setState(() => m.images = !m.images),
-                          onToggleReasoning: () => setState(() => m.reasoning = !m.reasoning),
-                        ),
-                    ],
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: Scrollbar(
+                      child: ListView.separated(
+                        shrinkWrap: true,
+                        itemCount: _models.length,
+                        separatorBuilder: (_, __) => Divider(height: 1, color: p.border),
+                        itemBuilder: (_, i) {
+                          final m = _models[i];
+                          return _ModelTile(
+                            row: m,
+                            defaultContextWindow: int.tryParse(contextWindow.text.trim()) ?? _defaultContextWindow,
+                            defaultMaxTokens: int.tryParse(maxTokens.text.trim()) ?? _defaultMaxTokens,
+                            onEdit: () => _editModel(m),
+                            onDelete: () => setState(() => _models.remove(m)),
+                            onToggleImages: () => setState(() => m.images = !m.images),
+                            onToggleReasoning: () => setState(() => m.reasoning = !m.reasoning),
+                          );
+                        },
+                      ),
+                    ),
                   ),
                 ),
               const SizedBox(height: 8),
@@ -442,7 +504,10 @@ class _CustomProviderSheetState extends State<_CustomProviderSheet> {
                       icon: fetching
                           ? const SizedBox.square(dimension: 14, child: CircularProgressIndicator(strokeWidth: 1.8))
                           : const Icon(LucideIcons.download, size: 16),
-                      label: Text(fetching ? 'Запрос к серверу…' : 'Скачать с сервера'),
+                      label: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(fetching ? 'Запрос…' : 'Скачать с сервера'),
+                      ),
                     ),
                   ),
                   const SizedBox(width: 10),
@@ -467,6 +532,7 @@ class _CustomProviderSheetState extends State<_CustomProviderSheet> {
                       hint: '128000',
                       simple: true,
                       type: TextInputType.number,
+                      onChanged: (_) => setState(() {}),
                     ),
                   ),
                   const SizedBox(width: 10),
@@ -477,6 +543,7 @@ class _CustomProviderSheetState extends State<_CustomProviderSheet> {
                       hint: '16384',
                       simple: true,
                       type: TextInputType.number,
+                      onChanged: (_) => setState(() {}),
                     ),
                   ),
                 ],
@@ -578,8 +645,18 @@ class _Busy extends StatelessWidget {
 /// One model row: id, capability toggles, delete. Tapping the row opens the
 /// full editor (name, id, flags).
 class _ModelTile extends StatelessWidget {
-  const _ModelTile({required this.row, required this.onEdit, required this.onDelete, required this.onToggleImages, required this.onToggleReasoning});
+  const _ModelTile({
+    required this.row,
+    required this.defaultContextWindow,
+    required this.defaultMaxTokens,
+    required this.onEdit,
+    required this.onDelete,
+    required this.onToggleImages,
+    required this.onToggleReasoning,
+  });
   final _ModelRow row;
+  final int defaultContextWindow;
+  final int defaultMaxTokens;
   final VoidCallback onEdit;
   final VoidCallback onDelete;
   final VoidCallback onToggleImages;
@@ -588,6 +665,8 @@ class _ModelTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
+    final cw = row.contextWindow ?? defaultContextWindow;
+    final mt = row.maxTokens ?? defaultMaxTokens;
     return ListTile(
       dense: true,
       onTap: onEdit,
@@ -595,10 +674,13 @@ class _ModelTile extends StatelessWidget {
       subtitle: Text(
         [
           if (row.name.isNotEmpty) row.name,
-          if (row.contextWindow != null || row.maxTokens != null) 'контекст ${row.contextWindow ?? '?'} / вывод ${row.maxTokens ?? '?'}',
+          'контекст $cw / вывод $mt',
           if (row.compat != null && row.compat!.isNotEmpty)
             'compat: ${_CompatCatalog.branchOf(row.compat!) != null ? _CompatCatalog.branchNames[_CompatCatalog.branchOf(row.compat!)!] : '${row.compat!.length} пол.'}',
-        ].join(' · '), maxLines: 1, overflow: TextOverflow.ellipsis),
+        ].join(' · '),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -626,77 +708,459 @@ class _ModelTile extends StatelessWidget {
   }
 }
 
-/// Checkbox pick of what the server answered, like the panel's model window.
-/// Models already in the list keep their capability flags.
+/// Two-pane model picker modeled after the ECPA web panel ("Select Модели"):
+/// top card shows unselected models from the server with instant search and
+/// "Добавить результаты", bottom card shows selected models with search and
+/// "Удалить все". Existing models and all their flags/limits/compat are kept.
 class _ModelPickDialog extends StatefulWidget {
-  const _ModelPickDialog({required this.found, required this.existing});
+  const _ModelPickDialog({
+    required this.found,
+    required this.existing,
+    required this.apiLabel,
+    required this.onRefresh,
+  });
   final List<Map<String, String>> found;
   final List<_ModelRow> existing;
+  final String apiLabel;
+  final Future<List<Map<String, String>>> Function() onRefresh;
 
   @override
   State<_ModelPickDialog> createState() => _ModelPickDialogState();
 }
 
 class _ModelPickDialogState extends State<_ModelPickDialog> {
-  late final Map<String, bool> _checked;
+  late List<Map<String, String>> _found;
+  late final List<_ModelRow> _selected;
+  late final Map<String, _ModelRow> _preservedById;
+  final _unselectedSearch = TextEditingController();
+  final _selectedSearch = TextEditingController();
+  bool _refreshing = false;
+  String? _refreshError;
 
   @override
   void initState() {
     super.initState();
-    _checked = {for (final m in widget.found) m['id']!: true};
+    _found = List<Map<String, String>>.of(widget.found);
+    _selected = List<_ModelRow>.of(widget.existing);
+    _preservedById = {for (final m in widget.existing) m.id: m};
+  }
+
+  @override
+  void dispose() {
+    _unselectedSearch.dispose();
+    _selectedSearch.dispose();
+    super.dispose();
+  }
+
+  static bool _matches(String query, String id, [String name = '']) {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return true;
+    final hay = '${id.toLowerCase()} ${name.toLowerCase()}';
+    return q.split(RegExp(r'\s+')).every(hay.contains);
+  }
+
+  void _addOne(Map<String, String> m) {
+    final id = m['id']!;
+    if (_selected.any((x) => x.id == id)) return;
+    final prev = _preservedById[id];
+    final serverName = m['name'] ?? '';
+    setState(() {
+      _selected.add(
+        prev ??
+            _ModelRow(
+              id: id,
+              name: serverName.isNotEmpty && serverName != id ? serverName : '',
+            ),
+      );
+    });
+  }
+
+  void _addAll(List<Map<String, String>> items) {
+    if (items.isEmpty) return;
+    final existingIds = {for (final m in _selected) m.id};
+    setState(() {
+      for (final m in items) {
+        final id = m['id']!;
+        if (!existingIds.add(id)) continue;
+        final prev = _preservedById[id];
+        final serverName = m['name'] ?? '';
+        _selected.add(
+          prev ??
+              _ModelRow(
+                id: id,
+                name: serverName.isNotEmpty && serverName != id ? serverName : '',
+              ),
+        );
+      }
+    });
+  }
+
+  void _removeOne(_ModelRow row) {
+    setState(() => _selected.removeWhere((x) => x.id == row.id));
+  }
+
+  void _removeAll(List<_ModelRow> items) {
+    if (items.isEmpty) return;
+    final dropIds = {for (final m in items) m.id};
+    setState(() => _selected.removeWhere((m) => dropIds.contains(m.id)));
+  }
+
+  Future<void> _refresh() async {
+    setState(() {
+      _refreshing = true;
+      _refreshError = null;
+    });
+    try {
+      final fresh = await widget.onRefresh();
+      if (!mounted) return;
+      setState(() {
+        _found = fresh;
+      });
+    } catch (e) {
+      if (mounted) setState(() => _refreshError = '$e');
+    } finally {
+      if (mounted) setState(() => _refreshing = false);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    return AlertDialog(
-      title: const Text('Выбрать модели'),
-      contentPadding: const EdgeInsets.fromLTRB(0, 12, 0, 0),
-      content: SizedBox(
-        width: 420,
-        height: 380,
-        child: ListView(
-          shrinkWrap: true,
-          children: [
-            for (final m in widget.found)
-              CheckboxListTile(
-                dense: true,
-                value: _checked[m['id']],
-                controlAffinity: ListTileControlAffinity.leading,
-                title: Text(m['id']!, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontFamily: mono, fontSize: 13)),
-                subtitle: (m['name']?.isNotEmpty ?? false) && m['name'] != m['id'] ? Text(m['name']!, maxLines: 1, overflow: TextOverflow.ellipsis) : null,
-                onChanged: (v) => setState(() => _checked[m['id']!] = v ?? false),
+    final text = Theme.of(context).textTheme;
+
+    final selectedIds = {for (final m in _selected) m.id};
+    final unselectedAll = [for (final m in _found) if (!selectedIds.contains(m['id'])) m];
+    final filteredUnselected = [
+      for (final m in unselectedAll)
+        if (_matches(_unselectedSearch.text, m['id']!, m['name'] ?? '')) m,
+    ];
+    final filteredSelected = [
+      for (final m in _selected)
+        if (_matches(_selectedSearch.text, m.id, m.name)) m,
+    ];
+
+    final compactBtnStyle = OutlinedButton.styleFrom(
+      minimumSize: const Size(0, 34),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      backgroundColor: p.bg,
+      side: BorderSide(color: p.border),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      textStyle: text.labelMedium?.copyWith(fontWeight: FontWeight.w600, color: p.text),
+    );
+
+    Widget countBadge(String label) => Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+          decoration: BoxDecoration(color: p.raised, borderRadius: BorderRadius.circular(999)),
+          child: Text(label, style: text.labelSmall?.copyWith(color: p.muted, letterSpacing: 0)),
+        );
+
+    Widget searchBox(TextEditingController ctrl, String hint) => TextField(
+          controller: ctrl,
+          autocorrect: false,
+          enableSuggestions: false,
+          onChanged: (_) => setState(() {}),
+          style: text.bodyMedium,
+          decoration: InputDecoration(
+            isDense: true,
+            filled: true,
+            fillColor: p.bg,
+            hintText: hint,
+            contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+            prefixIcon: const Icon(LucideIcons.search, size: 16),
+            prefixIconConstraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+            suffixIcon: ctrl.text.isEmpty
+                ? null
+                : IconButton(
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(LucideIcons.x, size: 15),
+                    onPressed: () {
+                      ctrl.clear();
+                      setState(() {});
+                    },
+                  ),
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(11), borderSide: BorderSide(color: p.border)),
+            enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(11), borderSide: BorderSide(color: p.border)),
+            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(11), borderSide: BorderSide(color: p.text.withValues(alpha: 0.35))),
+          ),
+        );
+
+    Widget buildCard({
+      required String title,
+      required String badge,
+      required String actionLabel,
+      required VoidCallback? onAction,
+      required TextEditingController searchCtrl,
+      required String searchHint,
+      required Widget list,
+    }) =>
+        Container(
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: p.surface.withValues(alpha: 0.55),
+            border: Border.all(color: p.border),
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Flexible(child: Text(title, style: text.titleSmall, overflow: TextOverflow.ellipsis)),
+                  const SizedBox(width: 6),
+                  countBadge(badge),
+                  const Spacer(),
+                  OutlinedButton(
+                    style: compactBtnStyle,
+                    onPressed: onAction,
+                    child: Text(actionLabel),
+                  ),
+                ],
               ),
-          ],
+              const SizedBox(height: 8),
+              searchBox(searchCtrl, searchHint),
+              const SizedBox(height: 8),
+              Expanded(
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: p.bg,
+                    border: Border.all(color: p.border),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: list,
+                ),
+              ),
+            ],
+          ),
+        );
+
+    final unselectedList = filteredUnselected.isEmpty
+        ? Center(
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Text(
+                unselectedAll.isEmpty ? 'Все модели с сервера уже добавлены' : 'Ничего не найдено',
+                style: text.bodySmall?.copyWith(color: p.faint),
+                textAlign: TextAlign.center,
+              ),
+            ),
+          )
+        : ListView.separated(
+            itemCount: filteredUnselected.length,
+            separatorBuilder: (_, __) => Divider(height: 1, color: p.border),
+            itemBuilder: (_, i) {
+              final m = filteredUnselected[i];
+              final id = m['id']!;
+              final name = m['name'] ?? '';
+              final hasSub = name.isNotEmpty && name != id;
+              return InkWell(
+                onTap: () => _addOne(m),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(id, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontFamily: mono, fontSize: 13, fontWeight: FontWeight.w500)),
+                            if (hasSub)
+                              Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: text.bodySmall),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Icon(LucideIcons.arrowRight, size: 16, color: p.muted),
+                    ],
+                  ),
+                ),
+              );
+            },
+          );
+
+    final selectedList = filteredSelected.isEmpty
+        ? Center(
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Text(
+                _selected.isEmpty ? 'Список выбранных моделей пуст' : 'Ничего не найдено',
+                style: text.bodySmall?.copyWith(color: p.faint),
+                textAlign: TextAlign.center,
+              ),
+            ),
+          )
+        : ListView.separated(
+            itemCount: filteredSelected.length,
+            separatorBuilder: (_, __) => Divider(height: 1, color: p.border),
+            itemBuilder: (_, i) {
+              final row = filteredSelected[i];
+              final meta = [
+                if (row.name.isNotEmpty) row.name,
+                if (row.images) '🖼',
+                if (row.reasoning) '🧠',
+                if (row.compat != null && row.compat!.isNotEmpty) 'compat',
+              ].join(' · ');
+              return Padding(
+                padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(row.id, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontFamily: mono, fontSize: 13, fontWeight: FontWeight.w500)),
+                          if (meta.isNotEmpty)
+                            Text(meta, maxLines: 1, overflow: TextOverflow.ellipsis, style: text.bodySmall),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Убрать',
+                      visualDensity: VisualDensity.compact,
+                      icon: Icon(LucideIcons.x, size: 16, color: p.muted),
+                      onPressed: () => _removeOne(row),
+                    ),
+                  ],
+                ),
+              );
+            },
+          );
+
+    final unselectedCard = buildCard(
+      title: 'Невыбранные',
+      badge: _unselectedSearch.text.trim().isEmpty ? '${unselectedAll.length}' : '${filteredUnselected.length} / ${unselectedAll.length}',
+      actionLabel: _unselectedSearch.text.trim().isEmpty ? 'Добавить все' : 'Добавить результаты',
+      onAction: filteredUnselected.isEmpty ? null : () => _addAll(filteredUnselected),
+      searchCtrl: _unselectedSearch,
+      searchHint: 'Поиск моделей…',
+      list: unselectedList,
+    );
+
+    final selectedCard = buildCard(
+      title: 'Выбранные',
+      badge: _selectedSearch.text.trim().isEmpty ? '${_selected.length}' : '${filteredSelected.length} / ${_selected.length}',
+      actionLabel: _selectedSearch.text.trim().isEmpty ? 'Удалить все' : 'Удалить результаты',
+      onAction: filteredSelected.isEmpty ? null : () => _removeAll(filteredSelected),
+      searchCtrl: _selectedSearch,
+      searchHint: 'Поиск выбранных моделей…',
+      list: selectedList,
+    );
+
+    return Dialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 500, maxHeight: 760),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Выбрать модели', style: text.titleLarge),
+                        Text(widget.apiLabel, style: text.bodySmall, maxLines: 1, overflow: TextOverflow.ellipsis),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(LucideIcons.x, size: 18),
+                    onPressed: () => Navigator.of(context).pop(),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text('Найдено ${_found.length} · выбрано ${_selected.length}', style: text.bodySmall),
+                  ),
+                  OutlinedButton.icon(
+                    style: compactBtnStyle,
+                    onPressed: _refreshing ? null : _refresh,
+                    icon: _refreshing
+                        ? const SizedBox.square(dimension: 13, child: CircularProgressIndicator(strokeWidth: 1.8))
+                        : const Icon(LucideIcons.refreshCw, size: 14),
+                    label: Text(_refreshing ? 'Обновление…' : 'Обновить'),
+                  ),
+                ],
+              ),
+              if (_refreshError != null) ...[
+                const SizedBox(height: 6),
+                Text(_refreshError!, style: text.bodySmall?.copyWith(color: p.danger), maxLines: 2, overflow: TextOverflow.ellipsis),
+              ],
+              const SizedBox(height: 10),
+              Expanded(
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    if (constraints.maxHeight >= 380) {
+                      return Column(
+                        children: [
+                          Expanded(child: unselectedCard),
+                          const SizedBox(height: 10),
+                          Expanded(child: selectedCard),
+                        ],
+                      );
+                    }
+                    // When the keyboard shrinks the dialog, let both cards stay tall enough by scrolling.
+                    return SingleChildScrollView(
+                      child: Column(
+                        children: [
+                          SizedBox(height: 210, child: unselectedCard),
+                          const SizedBox(height: 10),
+                          SizedBox(height: 210, child: selectedCard),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      child: const Text('Отмена'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: FilledButton(
+                      onPressed: () => Navigator.of(context).pop(List<_ModelRow>.of(_selected)),
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text('Применить выбор (${_selected.length})'),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
       ),
-      actions: [
-        TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Отмена')),
-        FilledButton(
-          onPressed: () {
-            final flags = {for (final m in widget.existing) m.id: m};
-            Navigator.of(context).pop([
-              for (final m in widget.found)
-                if (_checked[m['id']] ?? false)
-                  _ModelRow(
-                    id: m['id']!,
-                    name: flags[m['id']!]?.name ?? (m['name'] != m['id'] ? (m['name'] ?? '') : ''),
-                    images: flags[m['id']!]?.images ?? false,
-                    reasoning: flags[m['id']!]?.reasoning ?? false,
-                  ),
-            ]);
-          },
-          child: const Text('Добавить'),
-        ),
-      ],
     );
   }
 }
 
 /// Add or edit one model: id, display name, image input, reasoning.
 class _ModelEditDialog extends StatefulWidget {
-  const _ModelEditDialog({this.row});
+  const _ModelEditDialog({
+    this.row,
+    this.defaultContextWindow = 128000,
+    this.defaultMaxTokens = 16384,
+  });
   final _ModelRow? row;
+  final int defaultContextWindow;
+  final int defaultMaxTokens;
 
   @override
   State<_ModelEditDialog> createState() => _ModelEditDialogState();
@@ -717,8 +1181,8 @@ class _ModelEditDialogState extends State<_ModelEditDialog> {
     super.initState();
     _id = TextEditingController(text: widget.row?.id ?? '');
     _name = TextEditingController(text: widget.row?.name ?? '');
-    _context = TextEditingController(text: widget.row?.contextWindow?.toString() ?? '');
-    _output = TextEditingController(text: widget.row?.maxTokens?.toString() ?? '');
+    _context = TextEditingController(text: '${widget.row?.contextWindow ?? widget.defaultContextWindow}');
+    _output = TextEditingController(text: '${widget.row?.maxTokens ?? widget.defaultMaxTokens}');
     _images = widget.row?.images ?? false;
     _reasoning = widget.row?.reasoning ?? false;
     _compat = Map<String, Object>.from(widget.row?.compat ?? const {});

@@ -354,7 +354,7 @@ export class CustomModels {
 		const models = list
 			.map((m) => ({ id: String(m?.id ?? m?.name ?? "").trim(), name: String(m?.name ?? "").trim() || undefined }))
 			.filter((m) => m.id)
-			.slice(0, 300);
+			.slice(0, 2000);
 		if (!models.length) throw new Error("The server answered but listed no model ids.");
 		return models;
 	}
