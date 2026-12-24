@@ -8,8 +8,8 @@
 Write, run, preview and deploy code without a laptop.</p>
 
 <p align="center">
-  <a href="https://play.google.com/store/apps/details?id=com.imtaqin.andropi"><b>Google Play</b></a> ·
-  <a href="https://github.com/imtaqin/andropi/releases/latest"><b>APK downloads</b></a> ·
+  <a href="https://github.com/Atamg1994/andropi/releases/latest"><b>APK downloads (mod)</b></a> ·
+  <a href="https://play.google.com/store/apps/details?id=com.imtaqin.andropi"><b>Google Play (upstream)</b></a> ·
   <a href="https://andropi.imtaqin.id"><b>Website</b></a>
 </p>
 
@@ -50,6 +50,19 @@ endpoint you run yourself.
   - App lock, encrypted tokens, and backup and restore.
   - Themes and accents, English and Bahasa Indonesia.
 - **Web search that survives DNS blocking.** DNS-over-HTTPS for the agent's network access.
+
+## What's Added in This Fork (`mod`)
+
+This fork (`Atamg1994/andropi`, branch `mod`) extends upstream AndroPI with local proxy management, an embedded setup kit, subagents, background services, and Android quality-of-life improvements:
+
+- **Embedded AndroPI kit.** Bundle installed directly from **Linux container → Install kit** (control panel on `:8720`, ECPA proxy on `:9317`, terminal commands, agent skills, and `/compact`). No personal accounts or private keys are bundled.
+- **APIs & proxy screen.** Live status for the Control panel (`:8720`), ECPA web UI (`:9317`), Antigravity (`:8045`), and API (`:8317`); one-tap Start/Stop; quick-open buttons; copyable ECPA password, API key, and Antigravity key; and one-tap **Use as custom endpoint**.
+- **Antigravity Manager integration & updater.** Built-in autostart with the panel, `аг` / `ag` command support, plus an in-app updater in **Linux container → AndroPI kit** with **Stable / Beta** channel switching, version checking, SHA-256 verification, atomic binary/`dist` replacement, and automatic restart.
+- **Custom endpoint & model editor redesign.** Model discovery up to 2,000 models, two-pane searchable picker with bulk add/remove, per-model image input / reasoning flags, per-model `contextWindow` / `maxTokens` limits (defaulting to `128000` / `16384` without overwriting existing custom limits), and full `compat` editor with presets (`openai-featured`, `openai-minimal`, `anthropic-style`).
+- **Subagents.** Dedicated **Subagents** screen to list, edit (model, thinking level, tools), and view logs for extension-backed subagents.
+- **Background services & Dispatcher.** A `service` tool so long-running commands (dev servers, bots, watchers) survive the turn, plus a **Dispatcher** screen in the chat menu to inspect logs and stop them.
+- **Floating bubble ("Keep in memory").** Compact overlay bubble with edge collapse and magnetic side snapping to keep the app from being unloaded when minimized.
+- **Chat & preview polish.** Per-chat unsent drafts saved locally (`drafts.json`), exact **Edit & resend** fork targeting, in-app preview browser navigation (back/forward/address bar/open in browser), and a **Preview** button on code blocks containing localhost/HTTP addresses.
 
 ## Build
 
