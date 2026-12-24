@@ -51,6 +51,10 @@ class _ContainerScreenState extends State<ContainerScreen> {
   Integrations get it => widget.agent.integrations;
   String choice = 'debian';
   bool switching = false;
+  String agChannel = 'stable';
+  bool agChecking = false;
+  Map<String, dynamic>? agUpdate;
+  String? agError;
 
   @override
   void initState() {
@@ -134,6 +138,47 @@ class _ContainerScreenState extends State<ContainerScreen> {
           const SnackBar(content: Text('Kit installed. Open «APIs & proxy» to start it and copy the keys.')),
         );
       }
+    }
+  }
+
+  Future<void> _checkAgUpdate([String? channel]) async {
+    final ch = channel ?? agChannel;
+    setState(() {
+      agChannel = ch;
+      agChecking = true;
+      agError = null;
+    });
+    try {
+      final r = await widget.agent.features.agUpdateCheck(channel: ch);
+      if (mounted) {
+        setState(() {
+          agUpdate = r;
+          agChannel = (r['channel'] ?? ch).toString();
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() => agError = '$e');
+    } finally {
+      if (mounted) setState(() => agChecking = false);
+    }
+  }
+
+  Future<void> _installAgUpdate() async {
+    final tag = agUpdate?['latestTag']?.toString();
+    final done = await runWithLog<bool>(
+      context,
+      title: 'Updating Antigravity (${tag ?? agChannel})',
+      task: (log, _) async {
+        log('Checking and downloading Antigravity Manager ($agChannel)...');
+        final r = await widget.agent.features.agUpdateInstall(channel: agChannel, tag: tag);
+        for (final line in '${r['output'] ?? ''}'.split('\n')) {
+          if (line.trim().isNotEmpty) log(line);
+        }
+        return r['ok'] == true;
+      },
+    );
+    if (done == true && mounted) {
+      await _checkAgUpdate(agChannel);
     }
   }
 
@@ -265,6 +310,77 @@ class _ContainerScreenState extends State<ContainerScreen> {
                               label: 'Install kit',
                               icon: LucideIcons.download,
                               onPressed: widget.agent.busy ? null : _installKit,
+                            ),
+                            const SizedBox(height: 16),
+                            const Divider(height: 1),
+                            const SizedBox(height: 12),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text('Antigravity Manager', style: text.titleSmall),
+                                ),
+                                SegmentedButton<String>(
+                                  segments: const [
+                                    ButtonSegment(value: 'stable', label: Text('Stable')),
+                                    ButtonSegment(value: 'beta', label: Text('Beta')),
+                                  ],
+                                  selected: {agChannel},
+                                  showSelectedIcon: false,
+                                  style: const ButtonStyle(
+                                    visualDensity: VisualDensity.compact,
+                                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                  onSelectionChanged: agChecking
+                                      ? null
+                                      : (s) => _checkAgUpdate(s.first),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              agError != null
+                                  ? agError!
+                                  : agUpdate == null
+                                      ? 'Check for new stable or beta releases (does not auto-update).'
+                                      : 'Installed: ${agUpdate!['installedVersion'] ?? 'unknown'}'
+                                          ' · Latest ($agChannel): ${agUpdate!['latestTag']}'
+                                          '${agUpdate!['updateAvailable'] == true ? ' (update available)' : ' (up to date)'}',
+                              style: text.bodySmall?.copyWith(
+                                color: agError != null
+                                    ? p.danger
+                                    : agUpdate?['updateAvailable'] == true
+                                        ? p.accent
+                                        : p.muted,
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: OutlinedButton.icon(
+                                    onPressed: agChecking || widget.agent.busy ? null : () => _checkAgUpdate(),
+                                    icon: agChecking
+                                        ? const SizedBox.square(
+                                            dimension: 14,
+                                            child: CircularProgressIndicator(strokeWidth: 2),
+                                          )
+                                        : const Icon(LucideIcons.refreshCw, size: 16),
+                                    label: const Text('Check updates'),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: FilledButton.icon(
+                                    onPressed: agChecking || agUpdate == null || widget.agent.busy
+                                        ? null
+                                        : _installAgUpdate,
+                                    icon: const Icon(LucideIcons.download, size: 16),
+                                    label: Text(
+                                      agUpdate?['updateAvailable'] == true ? 'Install update' : 'Install',
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                           ],
                         ),

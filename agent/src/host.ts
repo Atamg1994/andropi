@@ -665,6 +665,159 @@ async function agAction(what: "start" | "stop"): Promise<{ ok: boolean; log: str
 	}
 }
 
+const AG_REPO = "lbjlaq/Antigravity-Manager";
+const AG_ASSET = "antigravity-server-linux-aarch64.tar.gz";
+
+function agUpdateSettingsPath() {
+	return join(agentDir.replace(/\.pi\/agent$/, ""), ".antigravity_tools", "update_settings.json");
+}
+
+function readAgChannel(): "stable" | "beta" {
+	try {
+		const cfg = JSON.parse(readFileSync(agUpdateSettingsPath(), "utf8"));
+		return cfg?.update_channel === "beta" ? "beta" : "stable";
+	} catch {
+		return "stable";
+	}
+}
+
+function writeAgChannel(channel: "stable" | "beta") {
+	try {
+		const file = agUpdateSettingsPath();
+		let cfg: Record<string, any> = {};
+		try {
+			cfg = JSON.parse(readFileSync(file, "utf8"));
+		} catch {}
+		cfg.update_channel = channel;
+		cfg.last_check_time = Math.floor(Date.now() / 1000);
+		mkdirSync(dirname(file), { recursive: true });
+		writeFileSync(file, JSON.stringify(cfg, null, 2) + "\n");
+	} catch {}
+}
+
+async function agInstalledVersion(): Promise<{ running: boolean; version: string | null }> {
+	const ver = await httpJson("http://127.0.0.1:8045/version", 2500);
+	if (ver?.version) return { running: true, version: String(ver.version) };
+	const health = await httpJson("http://127.0.0.1:8045/health", 2500);
+	if (health?.version) return { running: true, version: String(health.version) };
+	const running = await probePort(8045, 800);
+	return { running, version: null };
+}
+
+async function agUpdateCheck(requestedChannel?: string) {
+	const channel: "stable" | "beta" =
+		requestedChannel === "beta" || requestedChannel === "stable" ? requestedChannel : readAgChannel();
+	const local = await agInstalledVersion();
+	const res = await fetch(`https://api.github.com/repos/${AG_REPO}/releases?per_page=20`, {
+		headers: { "User-Agent": "andropi" },
+		signal: AbortSignal.timeout(15000),
+	});
+	if (!res.ok) throw new Error(`GitHub API returned HTTP ${res.status}`);
+	const releases = (await res.json()) as any[];
+	const pick = (wantPre: boolean) =>
+		releases.find(
+			(r) =>
+				!r?.draft &&
+				!!r?.prerelease === wantPre &&
+				Array.isArray(r?.assets) &&
+				r.assets.some((a: any) => a?.name === AG_ASSET),
+		);
+	const release = pick(channel === "beta");
+	if (!release) throw new Error(`No ${channel} release with ${AG_ASSET} found`);
+	const asset = release.assets.find((a: any) => a?.name === AG_ASSET);
+	const shaAsset = release.assets.find((a: any) => a?.name === `${AG_ASSET}.sha256`);
+	const latestTag = String(release.tag_name);
+	const latestVersion = latestTag.replace(/^v/, "");
+	const updateAvailable = local.version ? local.version !== latestVersion : true;
+	return {
+		channel,
+		running: local.running,
+		installedVersion: local.version,
+		latestTag,
+		latestVersion,
+		publishedAt: String(release.published_at ?? ""),
+		assetSize: Number(asset?.size ?? 0),
+		assetUrl: String(asset?.browser_download_url ?? ""),
+		sha256Url: shaAsset ? String(shaAsset.browser_download_url ?? "") : "",
+		updateAvailable,
+	};
+}
+
+async function agUpdateInstall(requestedChannel: string, requestedTag?: string) {
+	const box = container.status(settingsManager.getShellPath());
+	if (!box.installed) throw new Error("Install the Linux container first");
+	const info = await agUpdateCheck(requestedChannel);
+	const tag = (requestedTag || info.latestTag).trim();
+	if (!/^v[0-9A-Za-z._-]+$/.test(tag)) throw new Error(`Invalid release tag: ${tag}`);
+	const wasRunning = info.running;
+	const url = `https://github.com/${AG_REPO}/releases/download/${tag}/${AG_ASSET}`;
+	const shaUrl = `${url}.sha256`;
+	const script = `
+set -eu
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+echo "Downloading ${tag} (${AG_ASSET})..."
+curl -fsSL --retry 2 -o "$TMP/ag.tar.gz" ${JSON.stringify(url)}
+if curl -fsSL --retry 1 -o "$TMP/ag.sha256" ${JSON.stringify(shaUrl)} 2>/dev/null; then
+	EXPECTED=$(awk '{print $1}' "$TMP/ag.sha256")
+	ACTUAL=$(sha256sum "$TMP/ag.tar.gz" | awk '{print $1}')
+	if [ -n "$EXPECTED" ] && [ "$EXPECTED" != "$ACTUAL" ]; then
+		echo "SHA256 mismatch: expected $EXPECTED, got $ACTUAL"
+		exit 1
+	fi
+	echo "SHA256 OK: $ACTUAL"
+else
+	echo "SHA256 file unavailable, skipping checksum verification"
+fi
+echo "Extracting archive..."
+tar -xzf "$TMP/ag.tar.gz" -C "$TMP"
+[ -x "$TMP/antigravity-server" ] || { echo "antigravity-server missing in archive"; exit 1; }
+[ -f "$TMP/dist/index.html" ] || { echo "dist/index.html missing in archive"; exit 1; }
+echo "Stopping Antigravity..."
+if [ -x /usr/local/bin/ag-stop ]; then
+	/usr/local/bin/ag-stop || true
+else
+	pkill -f '^/usr/local/bin/antigravity-server' 2>/dev/null || true
+	sleep 2
+fi
+echo "Installing binary and web UI..."
+install -m 755 "$TMP/antigravity-server" /usr/local/bin/antigravity-server.new
+mv -f /usr/local/bin/antigravity-server.new /usr/local/bin/antigravity-server
+mkdir -p /usr/local/share/antigravity
+rm -rf /usr/local/share/antigravity/dist.new
+cp -r "$TMP/dist" /usr/local/share/antigravity/dist.new
+rm -rf /usr/local/share/antigravity/dist.old
+if [ -d /usr/local/share/antigravity/dist ]; then
+	mv /usr/local/share/antigravity/dist /usr/local/share/antigravity/dist.old
+fi
+mv /usr/local/share/antigravity/dist.new /usr/local/share/antigravity/dist
+rm -rf /usr/local/share/antigravity/dist.old
+if [ -f /usr/local/bin/ag ]; then
+	sed -i 's/^VER="[^"]*"/VER="${tag}"/' /usr/local/bin/ag 2>/dev/null || true
+fi
+echo "Installed ${tag}"
+${wasRunning ? `echo "Restarting Antigravity..."
+setsid nohup /usr/local/bin/antigravity-server -p 8045 >/var/log/antigravity.log 2>&1 </dev/null &
+for i in $(seq 1 20); do
+	[ "$(curl -s -o /dev/null -w '%{http_code}' -m 2 http://127.0.0.1:8045/health 2>/dev/null)" = "200" ] && break
+	sleep 1
+done
+curl -sS -m 3 http://127.0.0.1:8045/version 2>/dev/null || true
+echo ""` : ""}
+`;
+	const run = await shellRun(script, 300000);
+	if (run.ok) writeAgChannel(info.channel);
+	const local = await agInstalledVersion();
+	return {
+		ok: run.ok,
+		tag,
+		channel: info.channel,
+		version: local.version ?? tag.replace(/^v/, ""),
+		running: local.running,
+		output: run.output,
+	};
+}
+
 /**
  * The two secrets the user has to type somewhere else: the ECPA web password
  * that signs in to the proxy UI, and the API key the local endpoint expects.
@@ -1190,6 +1343,10 @@ async function handle(cmd: Command): Promise<unknown> {
 			return { ...(await agAction("start")), status: await proxyStatus() };
 		case "ag_stop":
 			return { ...(await agAction("stop")), status: await proxyStatus() };
+		case "ag_update_check":
+			return agUpdateCheck(cmd.channel ? String(cmd.channel) : undefined);
+		case "ag_update_install":
+			return agUpdateInstall(String(cmd.channel ?? "stable"), cmd.tag ? String(cmd.tag) : undefined);
 		case "proxy_stop": {
 			const r = await shellRun(
 				"sh /usr/local/bin/cp-stop 2>&1; sh /usr/local/bin/ecpa-stop 2>&1; " +

@@ -464,6 +464,12 @@ class Features extends ChangeNotifier {
   /// Starts or stops Antigravity through the panel (first start fetches the binary).
   Future<Map<String, dynamic>> agStart() async => _m(await client.call('ag_start'));
   Future<Map<String, dynamic>> agStop() async => _m(await client.call('ag_stop'));
+  /// Checks the latest Antigravity Manager release for [channel] ('stable' or 'beta').
+  Future<Map<String, dynamic>> agUpdateCheck({String? channel}) async =>
+      _m(await client.call('ag_update_check', {if (channel != null) 'channel': channel}));
+  /// Downloads, verifies (SHA-256) and installs Antigravity Manager inside the container.
+  Future<Map<String, dynamic>> agUpdateInstall({required String channel, String? tag}) async =>
+      _m(await client.call('ag_update_install', {'channel': channel, if (tag != null) 'tag': tag}));
   /// Unpacks the bundled kit into the home folder; returns the path to install from.
   Future<String> extractKit() => client.extractKit();
   /// Installs the bundled kit (panel, ECPA, commands, skills) inside the container.
