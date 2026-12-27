@@ -32,6 +32,8 @@ class _CompactionSheetState extends State<_CompactionSheet> {
   CompactionSettings? data;
   String? error;
   bool busy = false;
+  /// Dragged value of the global default percent; null = follow the saved one.
+  double? _autoPctDraft;
 
   @override
   void initState() {
@@ -56,7 +58,7 @@ class _CompactionSheetState extends State<_CompactionSheet> {
 
   /// Saves through the host; the reply is the new state, so the sheet and the
   /// settings hub always show what pi actually has.
-  Future<void> _save({bool? enabled, bool resetAll = false, List<Map<String, dynamic>>? models}) async {
+  Future<void> _save({bool? enabled, int? autoPct, bool resetAll = false, List<Map<String, dynamic>>? models}) async {
     setState(() {
       busy = true;
       error = null;
@@ -64,6 +66,7 @@ class _CompactionSheetState extends State<_CompactionSheet> {
     try {
       final next = await widget.agent.features.compactionSave(
         enabled: enabled,
+        autoPct: autoPct,
         resetAll: resetAll,
         models: models,
       );
@@ -75,6 +78,11 @@ class _CompactionSheetState extends State<_CompactionSheet> {
     } finally {
       if (mounted) setState(() => busy = false);
     }
+  }
+
+  Future<void> _saveAutoPct(int pct) async {
+    await _save(autoPct: pct);
+    if (mounted) setState(() => _autoPctDraft = null);
   }
 
   Future<void> _resetAll() async {
@@ -164,6 +172,49 @@ class _CompactionSheetState extends State<_CompactionSheet> {
                     style: text.bodySmall?.copyWith(color: p.muted),
                   ),
                 ),
+              if (d != null) ...[
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Авто по умолчанию',
+                        style: text.bodyMedium?.copyWith(fontWeight: FontWeight.w500),
+                      ),
+                    ),
+                    Text(
+                      '${(_autoPctDraft ?? d.autoPct.toDouble()).round()} %',
+                      style: TextStyle(
+                        fontFamily: mono,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: d.enabled ? p.accent : p.muted,
+                      ),
+                    ),
+                  ],
+                ),
+                Text(
+                  'Для всех моделей в режиме «Авто»: сжимать при заполнении окна на этот процент. Модели со «Своим» процентом не меняются.',
+                  style: text.bodySmall?.copyWith(color: p.muted),
+                ),
+                Opacity(
+                  opacity: d.enabled ? 1 : 0.45,
+                  child: IgnorePointer(
+                    ignoring: !d.enabled || busy,
+                    child: Slider(
+                      value: (_autoPctDraft ?? d.autoPct.toDouble())
+                          .clamp(kMinCompactionPct.toDouble(), kMaxCompactionPct.toDouble())
+                          .toDouble(),
+                      min: kMinCompactionPct.toDouble(),
+                      max: kMaxCompactionPct.toDouble(),
+                      divisions: kMaxCompactionPct - kMinCompactionPct,
+                      label: '${(_autoPctDraft ?? d.autoPct.toDouble()).round()} %',
+                      onChanged: (v) => setState(() => _autoPctDraft = v.roundToDouble()),
+                      onChangeEnd: (v) => _saveAutoPct(v.round()),
+                    ),
+                  ),
+                ),
+              ],
               const SizedBox(height: 10),
               TextField(
                 controller: search,
