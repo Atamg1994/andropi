@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import 'agent_client.dart';
+import 'compaction.dart';
 import 'features.dart';
 import 'integrations.dart';
 import 'models.dart';
@@ -37,6 +38,12 @@ class AgentController extends ChangeNotifier {
   /// Set when the current model is billed differently than the user may expect.
   String? billingNotice;
 
+  // Context compaction rows and the messages held back while one runs.
+  CompactionEntry? _runningCompaction;
+  Timer? _compactionWatchdog;
+  final List<({String text, List<Map<String, String>> images})> _queuedDuringCompaction = [];
+  String? _returnedInput;
+
   /// Plan mode: the agent plans first and changes nothing until approved.
   bool planMode = false;
   String approvalMode = 'ask_risky';
@@ -50,6 +57,9 @@ class AgentController extends ChangeNotifier {
   /// Endpoints the user defined in models.json (any OpenAI-compatible server).
   List<CustomProviderInfo> customProviders = const [];
   List<CustomApiInfo> customApis = const [];
+
+  /// Context compaction settings (per-model percents), loaded with the providers.
+  CompactionSettings? compaction;
 
   /// Login prompts and notices from pi's auth flow, handled by the UI.
   final authRecords = StreamController<Map<String, dynamic>>.broadcast();
@@ -98,6 +108,12 @@ class AgentController extends ChangeNotifier {
   Future<void> send(String text) async {
     final trimmed = text.trim();
     if (trimmed.isEmpty) return;
+    if (_isCompactCommand(trimmed)) return _compactCommand(trimmed);
+    if (compacting) {
+      _queuedDuringCompaction.add((text: trimmed, images: const []));
+      notifyListeners();
+      return;
+    }
     try {
       await client.call('prompt', {'text': trimmed});
     } on AgentError catch (e) {
@@ -136,11 +152,72 @@ class AgentController extends ChangeNotifier {
 
   Future<void> loadHistory() async {
     final messages = await client.call<List>('messages');
+    List notes = const [];
+    try {
+      notes = await client.call<List>('compaction_notes');
+    } on AgentError catch (_) {
+      notes = const [];
+    }
     _resetTranscript();
+    // Compaction outcomes (kept in the session file) are shown as feed rows;
+    // the summary message pi keeps for the model is replaced by that row.
+    final hasNotes = notes.isNotEmpty;
+    final items = <({int time, int order, bool note, Map<String, dynamic> data})>[];
+    var i = 0;
     for (final m in messages.cast<Map>()) {
-      _addMessage(m.cast<String, dynamic>(), fromHistory: true);
+      items.add((
+        time: (m['timestamp'] as num?)?.toInt() ?? 0,
+        order: i++,
+        note: false,
+        data: m.cast<String, dynamic>(),
+      ));
+    }
+    for (final n in notes.cast<Map>()) {
+      items.add((
+        time: (n['time'] as num?)?.toInt() ?? 0,
+        order: 1 << 30,
+        note: true,
+        data: n.cast<String, dynamic>(),
+      ));
+    }
+    items.sort((a, b) {
+      final t = a.time.compareTo(b.time);
+      return t != 0 ? t : a.order.compareTo(b.order);
+    });
+    for (final item in items) {
+      if (item.note) {
+        entries.add(_compactionFromNote(item.data));
+      } else {
+        _addMessage(item.data, fromHistory: true, hideCompactionSummary: hasNotes);
+      }
+    }
+    final live = info['compaction'];
+    if (live is Map && _runningCompaction == null) {
+      _startCompactionRow(
+        reason: live['reason'] as String?,
+        startedAt: live['since'] is num ? DateTime.fromMillisecondsSinceEpoch((live['since'] as num).toInt()) : null,
+      );
     }
     notifyListeners();
+  }
+
+  CompactionEntry _compactionFromNote(Map<String, dynamic> n) {
+    final status = switch ((n['status'] as String? ?? '').toLowerCase()) {
+      'done' => CompactionStatus.done,
+      'aborted' => CompactionStatus.aborted,
+      'nothing' => CompactionStatus.nothing,
+      _ => CompactionStatus.failed,
+    };
+    final start = (n['startedAt'] as num?)?.toInt() ?? (n['time'] as num?)?.toInt() ?? 0;
+    return CompactionEntry(
+      status: status,
+      startedAt: start > 0 ? DateTime.fromMillisecondsSinceEpoch(start) : null,
+      tokensBefore: (n['tokensBefore'] as num?)?.toInt(),
+      tokensAfter: (n['tokensAfter'] as num?)?.toInt(),
+      summary: n['summary'] as String?,
+      error: n['error'] as String?,
+      reason: n['reason'] as String?,
+    );
   }
 
   // -------------------------------------------------------------------------
@@ -157,6 +234,23 @@ class AgentController extends ChangeNotifier {
     models = available.map((e) => ModelInfo((e as Map).cast<String, dynamic>())).toList();
     final customs = await client.call<List>('custom_providers');
     customProviders = customs.map((e) => CustomProviderInfo((e as Map).cast<String, dynamic>())).toList();
+    try {
+      compaction = await features.compactionGet();
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  /// Re-reads the compaction settings after the settings sheet changed them.
+  Future<void> refreshCompaction() async {
+    try {
+      compaction = await features.compactionGet();
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  /// Called by the compaction sheets with the payload the host just returned.
+  void applyCompactionSettings(CompactionSettings next) {
+    compaction = next;
     notifyListeners();
   }
 
@@ -170,9 +264,11 @@ class AgentController extends ChangeNotifier {
   }
 
   /// Writes the endpoint to models.json and reloads pi, so its models appear.
-  Future<void> saveCustomProvider(Map<String, dynamic> provider) async {
-    await client.call('custom_provider_save', {'provider': provider});
+  Future<String?> saveCustomProvider(Map<String, dynamic> provider) async {
+    final res = await client.call<Map>('custom_provider_save', {'provider': provider});
     await _afterCustomChange();
+    final saved = (res['provider'] as Map?)?.cast<String, dynamic>();
+    return saved?['id'] as String?;
   }
 
   Future<void> deleteCustomProvider(String providerId) async {
@@ -212,11 +308,130 @@ class AgentController extends ChangeNotifier {
   Future<void> sendWith(String text, {List<Map<String, String>> images = const []}) async {
     final trimmed = text.trim();
     if (trimmed.isEmpty && images.isEmpty) return;
+    if (_isCompactCommand(trimmed)) return _compactCommand(trimmed);
+    if (compacting) {
+      _queuedDuringCompaction.add((text: trimmed, images: images));
+      notifyListeners();
+      return;
+    }
     try {
       await client.call('prompt', {'text': trimmed.isEmpty ? 'See the attached image.' : trimmed, 'images': images});
     } on AgentError catch (e) {
       _addNotice(e.message, error: true);
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // Context compaction (/compact and pi's own compaction)
+
+  static final _compactPattern = RegExp(r'^/compact(?:\s+([\s\S]*))?$');
+
+  bool _isCompactCommand(String text) => _compactPattern.hasMatch(text);
+
+  /// True while a compaction row is running (manual or automatic).
+  bool get compacting => _runningCompaction != null && _runningCompaction!.status == CompactionStatus.running;
+
+  /// Messages waiting for the running compaction to finish.
+  int get queuedDuringCompaction => _queuedDuringCompaction.length;
+
+  /// Text handed back to the composer because compaction failed; read once.
+  String? takeReturnedInput() {
+    final text = _returnedInput;
+    _returnedInput = null;
+    return text;
+  }
+
+  /// `/compact` or `/compact <wish>`: never sent to the model as a message.
+  Future<void> _compactCommand(String text) async {
+    final match = _compactPattern.firstMatch(text);
+    final instructions = (match?.group(1) ?? '').trim();
+    if (compacting) {
+      _addNotice('Сжатие уже идёт');
+      return;
+    }
+    try {
+      await client.call('compact', {if (instructions.isNotEmpty) 'instructions': instructions});
+    } on AgentError catch (e) {
+      _addNotice(e.message.contains('already in progress') ? 'Сжатие уже идёт' : e.message, error: true);
+    }
+  }
+
+  /// Retry from the failed compaction row.
+  Future<void> retryCompaction() => _compactCommand('/compact');
+
+  void _startCompactionRow({String? reason, DateTime? startedAt}) {
+    if (_runningCompaction != null) return;
+    final entry = CompactionEntry(status: CompactionStatus.running, reason: reason, startedAt: startedAt);
+    _runningCompaction = entry;
+    entries.add(entry);
+    _compactionWatchdog?.cancel();
+    _compactionWatchdog = Timer(const Duration(minutes: 5), () {
+      final running = _runningCompaction;
+      if (running == null) return;
+      _runningCompaction = null;
+      running.status = CompactionStatus.failed;
+      running.error = 'Сжатие не ответило за 5 минут: агент не прислал результат.';
+      unawaited(client.call('abort').catchError((_) => null));
+      _returnQueued();
+      notifyListeners();
+    });
+    notifyListeners();
+  }
+
+  void _finishCompaction(Map<String, dynamic> e) {
+    _compactionWatchdog?.cancel();
+    _compactionWatchdog = null;
+    var entry = _runningCompaction;
+    if (entry == null) {
+      // The host compacted before this app instance saw compaction_start.
+      entry = CompactionEntry(status: CompactionStatus.running, reason: e['reason'] as String?);
+      entries.add(entry);
+    }
+    _runningCompaction = null;
+    final result = (e['result'] as Map?)?.cast<String, dynamic>();
+    final message = (e['errorMessage'] as String? ?? '').trim();
+    if (e['aborted'] == true) {
+      entry.status = CompactionStatus.aborted;
+      _returnQueued();
+    } else if (result != null) {
+      entry.status = CompactionStatus.done;
+      entry.tokensBefore = (result['tokensBefore'] as num?)?.toInt();
+      entry.tokensAfter = (result['estimatedTokensAfter'] as num?)?.toInt();
+      entry.summary = result['summary'] as String?;
+      _sendQueued();
+    } else if (RegExp(r'nothing to compact|already compacted', caseSensitive: false).hasMatch(message)) {
+      entry.status = CompactionStatus.nothing;
+      _returnQueued();
+    } else {
+      entry.status = CompactionStatus.failed;
+      entry.error = message.isEmpty ? 'Сжатие не удалось: агент не прислал текст ошибки' : message;
+      _returnQueued();
+    }
+    if (e['willRetry'] == true) {
+      entries.add(CompactionEntry(status: CompactionStatus.retrying));
+    }
+    _refreshStateQuietly();
+    notifyListeners();
+  }
+
+  /// Messages typed while compaction ran go out now that it succeeded.
+  void _sendQueued() {
+    if (_queuedDuringCompaction.isEmpty) return;
+    final queue = List.of(_queuedDuringCompaction);
+    _queuedDuringCompaction.clear();
+    for (final q in queue) {
+      unawaited(sendWith(q.text, images: q.images));
+    }
+  }
+
+  /// ... and come back to the composer when it failed or was cancelled.
+  void _returnQueued() {
+    if (_queuedDuringCompaction.isEmpty) return;
+    final queue = List.of(_queuedDuringCompaction);
+    _queuedDuringCompaction.clear();
+    final text = queue.map((q) => q.text).where((t) => t.isNotEmpty).join('\n');
+    if (text.isNotEmpty) _returnedInput = text;
+    notifyListeners();
   }
 
   /// Rewinds to just before a user message; returns its text for editing.
@@ -285,6 +500,15 @@ class AgentController extends ChangeNotifier {
           status = BootStatus.failed;
           bootError = 'The agent process stopped (code ${record['code']}).\n\n${client.stderrTail.join('\n')}';
           _setBusy(false);
+          _compactionWatchdog?.cancel();
+          _compactionWatchdog = null;
+          final running = _runningCompaction;
+          if (running != null) {
+            _runningCompaction = null;
+            running.status = CompactionStatus.failed;
+            running.error = 'Агент остановился во время сжатия (код ${record['code']}).';
+            _returnQueued();
+          }
           notifyListeners();
         }
     }
@@ -318,7 +542,9 @@ class AgentController extends ChangeNotifier {
         run.output = contentText((e['result'] as Map?)?['content']);
         run.status = e['isError'] == true ? ToolStatus.failed : ToolStatus.done;
       case 'compaction_start':
-        _addNotice('Compacting context…');
+        _startCompactionRow(reason: e['reason'] as String?);
+      case 'compaction_end':
+        _finishCompaction(e.cast<String, dynamic>());
       case 'session_info_changed':
         sessionName = e['name'] as String?;
       case 'thinking_level_changed':
@@ -329,7 +555,7 @@ class AgentController extends ChangeNotifier {
     _scheduleNotify();
   }
 
-  void _addMessage(Map<String, dynamic> m, {bool fromHistory = false}) {
+  void _addMessage(Map<String, dynamic> m, {bool fromHistory = false, bool hideCompactionSummary = false}) {
     switch (m['role']) {
       case 'user':
         entries.add(UserEntry(contentText(m['content']), images: contentImages(m['content'])));
@@ -346,7 +572,13 @@ class AgentController extends ChangeNotifier {
       case 'bashExecution':
         entries.add(NoticeEntry('\$ ${m['command']}\n${m['output']}'));
       case 'compactionSummary':
-        entries.add(NoticeEntry('Earlier messages were summarized to save context.'));
+        // Older sessions have no persisted compaction note; show the summary row anyway.
+        if (hideCompactionSummary) return;
+        entries.add(CompactionEntry(
+          status: CompactionStatus.done,
+          tokensBefore: (m['tokensBefore'] as num?)?.toInt(),
+          summary: m['summary'] as String?,
+        ));
     }
   }
 
@@ -403,6 +635,10 @@ class AgentController extends ChangeNotifier {
     entries.clear();
     tools.clear();
     _streaming = null;
+    _runningCompaction = null;
+    _compactionWatchdog?.cancel();
+    _compactionWatchdog = null;
+    _queuedDuringCompaction.clear();
   }
 
   void _setBusy(bool value) {
@@ -424,6 +660,26 @@ class AgentController extends ChangeNotifier {
     planMode = s['planMode'] == true;
     approvalMode = s['approvalMode'] as String? ?? approvalMode;
     if (s['isStreaming'] is bool) _setBusy(s['isStreaming'] as bool);
+    // Keep the compaction row in step with the host: a run started while the app
+    // was away gets its row; a row still marked running when the host is idle ended
+    // without its event reaching us (process restart, lost connection).
+    final live = s['compaction'];
+    if (live is Map) {
+      if (_runningCompaction == null) {
+        _startCompactionRow(
+          reason: live['reason'] as String?,
+          startedAt: live['since'] is num ? DateTime.fromMillisecondsSinceEpoch((live['since'] as num).toInt()) : null,
+        );
+      }
+    } else if (_runningCompaction != null) {
+      _compactionWatchdog?.cancel();
+      _compactionWatchdog = null;
+      final running = _runningCompaction!;
+      _runningCompaction = null;
+      running.status = CompactionStatus.failed;
+      running.error = 'Связь с агентом прервалась во время сжатия.';
+      _returnQueued();
+    }
   }
 
   /// Re-reads session state after something outside the chat changed it (the shell).
@@ -448,6 +704,7 @@ class AgentController extends ChangeNotifier {
   @override
   void dispose() {
     _notifyTimer?.cancel();
+    _compactionWatchdog?.cancel();
     authRecords.close();
     super.dispose();
   }

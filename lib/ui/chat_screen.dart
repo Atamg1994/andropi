@@ -10,6 +10,7 @@ import 'i18n.dart';
 import 'chat_extras.dart';
 import 'deploy_sheet.dart';
 import 'message_views.dart';
+import 'compaction_view.dart';
 
 import 'package:simple_icons/simple_icons.dart';
 
@@ -169,6 +170,16 @@ class _ChatScreenState extends State<ChatScreen> {
     final grew = agent.entries.length != lastCount;
     lastCount = agent.entries.length;
     if (followBottom || grew && agent.entries.lastOrNull is UserEntry) _jumpToBottom();
+    // A message held back during compaction comes back to the composer if it failed.
+    final returned = agent.takeReturnedInput();
+    if (returned != null && returned.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final current = input.text.trim();
+        input.text = current.isEmpty ? returned : '$returned\n$current';
+        input.selection = TextSelection.collapsed(offset: input.text.length);
+      });
+    }
   }
 
   void _jumpToBottom({bool animate = false, int passes = 4}) {
@@ -468,6 +479,7 @@ class _ChatScreenState extends State<ChatScreen> {
           ),
           AssistantEntry() => AssistantMessageView(e, tools: agent.tools, cwd: agent.cwd, live: agent),
           NoticeEntry() => NoticeView(e),
+          CompactionEntry() => CompactionView(e, onRetry: agent.retryCompaction),
         };
         final gap = i == 0 ? 0.0 : (e is UserEntry ? 28.0 : 14.0);
         return Padding(
@@ -656,6 +668,7 @@ class _Composer extends StatelessWidget {
     final p = context.palette;
     final hasText = controller.text.trim().isNotEmpty || attachments.isNotEmpty;
     final busy = agent.busy;
+    final compacting = agent.compacting;
 
     return SafeArea(
       top: false,
@@ -691,7 +704,11 @@ class _Composer extends StatelessWidget {
                 textCapitalization: TextCapitalization.sentences,
                 style: Theme.of(context).textTheme.bodyLarge,
                 decoration: InputDecoration(
-                  hintText: busy ? tr('Queue a follow-up…') : tr('Ask pi to build, fix or deploy…'),
+                  hintText: compacting && !busy
+                      ? 'Сжатие идёт — сообщение уйдёт после него…'
+                      : busy
+                          ? tr('Queue a follow-up…')
+                          : tr('Ask pi to build, fix or deploy…'),
                   filled: false,
                   border: InputBorder.none,
                   enabledBorder: InputBorder.none,
@@ -722,7 +739,7 @@ class _Composer extends StatelessWidget {
                       onTap: () => agent.setPlanMode(!agent.planMode),
                     ),
                     const Spacer(),
-                    if (busy && !hasText)
+                    if ((busy || compacting) && !hasText)
                       _RoundButton(icon: LucideIcons.square, label: tr('Stop'), filled: true, onTap: agent.abort)
                     else if (!hasText)
                       _RoundButton(icon: LucideIcons.mic, label: tr('Voice'), filled: false, onTap: onVoice)

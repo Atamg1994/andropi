@@ -29,6 +29,7 @@ import {
 	VERSION,
 } from "@earendil-works/pi-coding-agent";
 import { Checkpoints } from "./checkpoints.js";
+import { Compaction } from "./compaction.js";
 import { Container, type Distro } from "./container.js";
 import { CUSTOM_APIS, CustomModels } from "./custom_models.js";
 import { installDohLookup } from "./dns.js";
@@ -76,6 +77,7 @@ let runner: Runner;
 let mcp: Mcp;
 let subagents: Subagents;
 const customModels = new CustomModels(agentDir);
+const compaction = new Compaction(agentDir, stateDir);
 const tunnels = new Tunnels();
 // Long-running commands started by the agent (dev servers, bots): they live in
 // their own container session, so they outlive the turn and the app.
@@ -142,6 +144,13 @@ function modelInfo(model: any) {
 	};
 }
 
+// Compaction state: when a run is going, which reason, and how many ends we saw
+// (so a failure before the SDK emits its own compaction_end is still reported).
+let compactionStartedAt: number | null = null;
+let compactionReason: string | null = null;
+let compactionRun: Promise<void> | null = null;
+let compactionEnds = 0;
+
 function state() {
 	const s = session!;
 	return {
@@ -149,6 +158,7 @@ function state() {
 		thinkingLevel: s.thinkingLevel,
 		thinkingLevels: s.getAvailableThinkingLevels(),
 		isStreaming: s.isStreaming,
+		compaction: compactionStartedAt !== null ? { since: compactionStartedAt, reason: compactionReason ?? "manual" } : null,
 		sessionId: s.sessionId,
 		sessionFile: s.sessionFile ?? null,
 		sessionName: s.sessionName ?? null,
@@ -219,6 +229,12 @@ function syncSubagentDefaults() {
 
 /** Hooks on the active chat: model fallback and "done" notifications. */
 function onSessionEvent(event: AgentSessionEvent) {
+	if (event.type === "compaction_start") {
+		const e = event as any;
+		compactionStartedAt = Date.now();
+		compactionReason = typeof e.reason === "string" ? e.reason : "manual";
+	}
+	if (event.type === "compaction_end") recordCompactionEnd(event as any);
 	if (event.type === "message_end") {
 		const m = (event as any).message;
 		if (m?.role === "assistant" && m.stopReason === "error") void tryFallback(String(m.errorMessage ?? ""));
@@ -227,6 +243,94 @@ function onSessionEvent(event: AgentSessionEvent) {
 		const text = session?.getLastAssistantText?.() ?? "";
 		send({ type: "agent_done", sessionFile: session?.sessionFile ?? null, preview: text.slice(0, 200) });
 	}
+}
+
+/** Keeps the compaction outcome in the session file and clears the running marker. */
+function recordCompactionEnd(event: any) {
+	compactionEnds++;
+	const result = event.result;
+	const errorMessage = String(event.errorMessage ?? "");
+	const aborted = event.aborted === true;
+	const nothing = /nothing to compact|already compacted/i.test(errorMessage);
+	const status = aborted ? "aborted" : result ? "done" : nothing ? "nothing" : "failed";
+	const startedAt = compactionStartedAt ?? Date.now();
+	compactionStartedAt = null;
+	compactionReason = null;
+	const note = {
+		status,
+		reason: typeof event.reason === "string" ? event.reason : "manual",
+		tokensBefore: typeof result?.tokensBefore === "number" ? result.tokensBefore : null,
+		tokensAfter: typeof result?.estimatedTokensAfter === "number" ? result.estimatedTokensAfter : null,
+		summary: typeof result?.summary === "string" ? result.summary : null,
+		error: status === "failed" ? errorMessage || "Compaction failed" : null,
+		startedAt,
+		endedAt: Date.now(),
+		willRetry: event.willRetry === true,
+	};
+	try {
+		session?.sessionManager.appendCustomEntry("andropi_compaction", note);
+	} catch (e) {
+		log("compaction note:", e);
+	}
+}
+
+/** Starts a manual compaction in the background; progress arrives as events, like any run. */
+function startCompaction(instructions?: string): Promise<void> {
+	const s = session!;
+	if (compactionRun || s.isCompacting) throw new Error("Compaction is already in progress");
+	const endsBefore = compactionEnds;
+	const run: Promise<void> = (async () => {
+		try {
+			await s.compact(instructions);
+		} catch (e) {
+			// The SDK emits compaction_end on its own failures; only a failure before
+			// that (no session, already aborting) needs a report from here.
+			if (compactionEnds === endsBefore) {
+				const synthetic = {
+					type: "compaction_end",
+					reason: "manual",
+					result: undefined,
+					aborted: false,
+					willRetry: false,
+					errorMessage: `Compaction failed: ${(e as Error)?.message ?? e}`,
+				};
+				send({ type: "event", event: synthetic });
+				recordCompactionEnd(synthetic);
+			}
+		} finally {
+			if (compactionRun === run) compactionRun = null;
+		}
+	})();
+	compactionRun = run;
+	return run;
+}
+
+function providerNames(): Record<string, string> {
+	const out: Record<string, string> = {};
+	try {
+		for (const p of modelRuntime.getProviders()) out[p.id] = p.name ?? p.id;
+	} catch {}
+	return out;
+}
+
+/** Rewrites settings.json's compaction block from compaction.json and reloads pi's view of it. */
+async function applyCompaction(models?: any[]) {
+	if (!settingsManager || !modelRuntime) return;
+	const list = models ?? (await modelRuntime.getAvailable());
+	let providers: string[] = [];
+	try {
+		providers = modelRuntime.getProviders().map((p: any) => p.id);
+	} catch {}
+	await settingsManager.flush();
+	compaction.apply(list, providers);
+	await settingsManager.reload();
+}
+
+async function saveCompaction(cmd: any) {
+	const list = await modelRuntime.getAvailable();
+	compaction.update(list, cmd);
+	await applyCompaction(list);
+	return compaction.payload(list, providerNames());
 }
 
 async function tryFallback(error: string) {
@@ -874,6 +978,8 @@ async function proxySecrets() {
 
 async function reloadCustomProviders() {
 	await modelRuntime.refresh({ allowNetwork: false });
+	// New or changed models need their compaction reserve computed as well.
+	await applyCompaction().catch((e) => log("compaction:", e));
 	if (session && !session.isStreaming) await reopenSession().catch(() => {});
 }
 
@@ -946,6 +1052,18 @@ async function handle(cmd: Command): Promise<unknown> {
 
 		case "prompt": {
 			checkBudget();
+			const rawText = String(cmd.text ?? "");
+			const compactMatch = /^\/compact(?:\s+([\s\S]*))?$/.exec(rawText.trim());
+			if (compactMatch) {
+				if (compactionRun || s.isCompacting) throw new Error("Compaction is already in progress");
+				startCompaction(compactMatch[1]?.trim() || undefined).catch((e) =>
+					send({ type: "error", message: String((e as Error)?.message ?? e) }),
+				);
+				return null;
+			}
+			if (compactionRun || s.isCompacting) {
+				throw new Error("Context compaction is in progress. Try again when it finishes.");
+			}
 			lastUserText = cmd.text;
 			fallbackTried = false;
 			// Plan mode: ask for a plan first; tools that change things are blocked (guard.ts).
@@ -966,6 +1084,24 @@ async function handle(cmd: Command): Promise<unknown> {
 			guard.cancelAll();
 			await s.abort();
 			return null;
+
+		// Context compaction: percents in compaction.json, tokens in settings.json.
+		case "compact": {
+			const instructions = typeof cmd.instructions === "string" && cmd.instructions.trim() ? cmd.instructions.trim() : undefined;
+			startCompaction(instructions).catch(() => {});
+			return null;
+		}
+		case "compaction_get":
+			return compaction.payload(await modelRuntime.getAvailable(), providerNames());
+		case "compaction_save":
+			return await saveCompaction(cmd);
+		case "compaction_notes": {
+			// Compaction outcomes kept in the session file, so the chat rows survive a restart.
+			const entries = s.sessionManager.getEntries();
+			return entries
+				.filter((e: any) => e?.type === "custom" && e.customType === "andropi_compaction")
+				.map((e: any) => ({ id: e.id, time: new Date(e.timestamp).getTime(), ...(e.data ?? {}) }));
+		}
 		case "session_stats":
 			return { ...s.getSessionStats(), context: s.getContextUsage() ?? null };
 
@@ -1024,6 +1160,7 @@ async function handle(cmd: Command): Promise<unknown> {
 			if (!model) throw new Error(`Unknown model ${cmd.provider}/${cmd.model}`);
 			await s.setModel(model, { persist: true });
 			syncSubagentDefaults();
+			await applyCompaction().catch((e) => log("compaction:", e));
 			return state();
 		}
 		case "set_thinking":
@@ -1479,6 +1616,7 @@ async function main() {
 		await settingsManager.flush();
 	}
 	await openSession(SessionManager.continueRecent(workspace));
+	await applyCompaction().catch((e) => log("compaction:", e));
 	runner = new Runner(join(stateDir, "runs.json"), backgroundSession, send, (p) => integrations.githubApi(p));
 	// Autostart the panel like the container's login hook does — but owned by
 	// the app, so it no longer depends on a terminal tab being open. Nothing

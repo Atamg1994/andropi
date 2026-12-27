@@ -4,9 +4,11 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:simple_icons/simple_icons.dart';
 
 import '../agent/agent_controller.dart';
+import '../agent/compaction.dart';
 import 'accounts_screen.dart';
 import 'backup_screen.dart';
 import 'chat_extras.dart';
+import 'compaction_sheet.dart';
 import 'container_screen.dart';
 import 'kit.dart';
 import 'i18n.dart';
@@ -245,6 +247,16 @@ class _SettingsHubState extends State<SettingsHub> {
                         ? 'Connect a provider to start'
                         : '${connected.map((x) => x.name).join(', ')}${agent.model != null ? ' · ${agent.model!.name}' : ''}',
                     onTap: () => _open(SettingsScreen(agent: agent)),
+                  ),
+                  SettingsRow(
+                    icon: LucideIcons.hourglass,
+                    color: const Color(0xFF0EA5E9),
+                    title: 'Сжатие контекста',
+                    subtitle: _compactionSubtitle(agent.compaction),
+                    onTap: () async {
+                      await showCompactionSheet(context, agent);
+                      if (mounted) setState(() {});
+                    },
                   ),
                   SettingsRow(
                     icon: LucideIcons.puzzle,
@@ -668,4 +680,12 @@ class _LinkChip extends StatelessWidget {
       ),
     );
   }
+}
+
+
+String _compactionSubtitle(CompactionSettings? c) {
+  if (c == null) return 'Автосжатие контекста и проценты по моделям';
+  if (!c.enabled) return 'Выключено';
+  final custom = c.customCount > 0 ? ' · своих: ${c.customCount}' : '';
+  return 'Вкл · ${c.autoPct} %$custom';
 }

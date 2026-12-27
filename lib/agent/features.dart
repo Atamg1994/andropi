@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import 'agent_client.dart';
 import 'agents.dart';
+import 'compaction.dart';
 import 'models.dart';
 
 // ---------------------------------------------------------------------------
@@ -483,6 +484,26 @@ class Features extends ChangeNotifier {
       for (final s in _l(r['skills']))
         SlashCommand(s['name'] as String, s['description'] as String? ?? '', null, isSkill: true),
     ];
+  }
+
+  // Context compaction ----------------------------------------------------------
+  Future<CompactionSettings> compactionGet() async =>
+      CompactionSettings.fromJson(_m(await client.call<Map>('compaction_get')));
+
+  /// Saves the switch, the default percent, per-model percents or a reset-all.
+  Future<CompactionSettings> compactionSave({
+    bool? enabled,
+    int? autoPct,
+    bool resetAll = false,
+    List<Map<String, dynamic>>? models,
+  }) async {
+    final args = <String, dynamic>{
+      if (enabled != null) 'enabled': enabled,
+      if (autoPct != null) 'autoPct': autoPct,
+      if (resetAll) 'resetAll': true,
+      if (models != null) 'models': models,
+    };
+    return CompactionSettings.fromJson(_m(await client.call<Map>('compaction_save', args)));
   }
 
   // Custom providers ------------------------------------------------------------

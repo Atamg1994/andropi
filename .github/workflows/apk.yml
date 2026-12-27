@@ -58,8 +58,15 @@ jobs:
           npm install --no-audit --no-fund
           node build.mjs
 
+      - name: Agent tests (compaction math)
+        working-directory: agent
+        run: node --test test/
+
       - name: Flutter deps
         run: flutter pub get
+
+      - name: Flutter tests
+        run: flutter test
 
       # A stable release key, so an APK from a later run installs over an earlier one.
       # Without the secrets the build still works and falls back to the debug key.

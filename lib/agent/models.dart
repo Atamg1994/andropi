@@ -184,6 +184,38 @@ class NoticeEntry extends ChatEntry {
   final bool error;
 }
 
+enum CompactionStatus { running, done, failed, aborted, nothing, retrying }
+
+/// A context compaction row in the chat feed: running, finished, or the retry
+/// that follows an overflow compaction. Persisted in the session file by the
+/// host (custom entry `andropi_compaction`), so it survives a restart.
+class CompactionEntry extends ChatEntry {
+  CompactionEntry({
+    required this.status,
+    DateTime? startedAt,
+    this.tokensBefore,
+    this.tokensAfter,
+    this.summary,
+    this.error,
+    this.reason,
+  }) : startedAt = startedAt ?? DateTime.now();
+
+  CompactionStatus status;
+  final DateTime startedAt;
+  int? tokensBefore;
+  int? tokensAfter;
+  String? summary;
+  String? error;
+
+  /// manual / threshold / overflow, as reported by pi.
+  String? reason;
+
+  /// The summary is unfolded when the row is tapped.
+  bool expanded = false;
+
+  bool get expandable => status == CompactionStatus.done && (summary?.trim().isNotEmpty ?? false);
+}
+
 enum ToolStatus { running, done, failed }
 
 class ToolRun {

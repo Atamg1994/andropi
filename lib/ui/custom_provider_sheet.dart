@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../agent/agent_controller.dart';
+import '../agent/compaction.dart';
 import '../agent/models.dart';
 import 'theme.dart';
 
@@ -31,11 +32,13 @@ class _CustomProviderSheet extends StatefulWidget {
 }
 
 class _ModelRow {
-  _ModelRow({required this.id, this.name = '', this.images = false, this.reasoning = false, this.contextWindow, this.maxTokens, this.compat});
+  _ModelRow({required this.id, this.name = '', this.images = false, this.reasoning = false, this.contextWindow, this.maxTokens, this.compat, this.compactionPct});
   String id;
   String name;
   bool images;
   bool reasoning;
+  /// Custom compaction percent for this model; null = "Авто".
+  int? compactionPct;
   /// Per-model limits; null means "inherit the endpoint-wide value".
   int? contextWindow;
   int? maxTokens;
@@ -118,6 +121,8 @@ class _CustomProviderSheetState extends State<_CustomProviderSheet> {
   final maxTokens = TextEditingController();
 
   String api = 'openai-completions';
+  int _autoPct = kAutoCompactionPct;
+  bool _compactionLoaded = false;
   List<CustomApiInfo> apis = const [];
   List<_ModelRow> _models = [];
   bool obscure = true;
@@ -181,6 +186,22 @@ class _CustomProviderSheetState extends State<_CustomProviderSheet> {
     widget.agent.loadCustomApis().then((list) {
       if (mounted) setState(() => apis = list);
     }, onError: (_) {});
+    // Per-model compaction percents come from the shared compaction store, so the
+    // block in the model dialog edits the same value as Settings → Сжатие контекста.
+    widget.agent.features.compactionGet().then((c) {
+      if (!mounted) return;
+      setState(() {
+        _autoPct = c.autoPct;
+        _compactionLoaded = true;
+        final providerId = widget.provider?.id;
+        if (providerId == null) return;
+        final byKey = {for (final m in c.models) m.key: m};
+        for (final row in _models) {
+          final m = byKey['$providerId/${row.id}'];
+          if (m != null) row.compactionPct = m.pct;
+        }
+      });
+    }, onError: (_) {});
   }
 
   Future<void> _loadApiKey(String providerId) async {
@@ -218,7 +239,7 @@ class _CustomProviderSheetState extends State<_CustomProviderSheet> {
       error = null;
     });
     try {
-      await widget.agent.saveCustomProvider({
+      final savedId = await widget.agent.saveCustomProvider({
         // Round-tripping the id keeps an edit in place of the original entry.
         if (widget.provider != null) 'id': widget.provider!.id,
         'name': name.text.trim(),
@@ -248,6 +269,18 @@ class _CustomProviderSheetState extends State<_CustomProviderSheet> {
             }(),
         ],
       });
+      // Persist the compaction percents of these models (new ones keep "Авто").
+      final providerId = savedId ?? widget.provider?.id;
+      if (_compactionLoaded && providerId != null && providerId.isNotEmpty) {
+        try {
+          final next = await widget.agent.features.compactionSave(models: [
+            for (final m in rows) {'key': '$providerId/${m.id.trim()}', 'pct': m.compactionPct},
+          ]);
+          widget.agent.applyCompactionSettings(next);
+        } catch (_) {
+          // The endpoint itself is saved; a failed percent write can be retried from Settings.
+        }
+      }
       if (mounted) Navigator.of(context).pop(true);
     } catch (e) {
       if (mounted) setState(() => error = '$e');
@@ -350,7 +383,7 @@ class _CustomProviderSheetState extends State<_CustomProviderSheet> {
     final defOutput = int.tryParse(maxTokens.text.trim()) ?? _defaultMaxTokens;
     final result = await showDialog<_ModelRow>(
       context: context,
-      builder: (_) => _ModelEditDialog(row: row, defaultContextWindow: defWindow, defaultMaxTokens: defOutput),
+      builder: (_) => _ModelEditDialog(row: row, defaultContextWindow: defWindow, defaultMaxTokens: defOutput, autoPct: _autoPct),
     );
     if (result == null || !mounted) return;
     setState(() {
@@ -1100,22 +1133,18 @@ class _ModelPickDialogState extends State<_ModelPickDialog> {
               Expanded(
                 child: LayoutBuilder(
                   builder: (context, constraints) {
-                    if (constraints.maxHeight >= 380) {
-                      return Column(
-                        children: [
-                          Expanded(child: unselectedCard),
-                          const SizedBox(height: 10),
-                          Expanded(child: selectedCard),
-                        ],
-                      );
-                    }
-                    // When the keyboard shrinks the dialog, let both cards stay tall enough by scrolling.
+                    // Keep the tree identical whether the keyboard is open or not: switching
+                    // between Column and SingleChildScrollView recreated the search fields, so
+                    // they lost focus and the keyboard closed right away.
+                    final cardHeight = ((constraints.maxHeight - 10) / 2)
+                        .clamp(180.0, 1000.0)
+                        .toDouble();
                     return SingleChildScrollView(
                       child: Column(
                         children: [
-                          SizedBox(height: 210, child: unselectedCard),
+                          SizedBox(height: cardHeight, child: unselectedCard),
                           const SizedBox(height: 10),
-                          SizedBox(height: 210, child: selectedCard),
+                          SizedBox(height: cardHeight, child: selectedCard),
                         ],
                       ),
                     );
@@ -1157,10 +1186,12 @@ class _ModelEditDialog extends StatefulWidget {
     this.row,
     this.defaultContextWindow = 128000,
     this.defaultMaxTokens = 16384,
+    this.autoPct = kAutoCompactionPct,
   });
   final _ModelRow? row;
   final int defaultContextWindow;
   final int defaultMaxTokens;
+  final int autoPct;
 
   @override
   State<_ModelEditDialog> createState() => _ModelEditDialogState();
@@ -1173,6 +1204,8 @@ class _ModelEditDialogState extends State<_ModelEditDialog> {
   late final TextEditingController _output;
   late bool _images;
   late bool _reasoning;
+  late bool _customPct;
+  late double _pct;
   int? _compatBranch;
   late Map<String, Object> _compat;
 
@@ -1185,6 +1218,8 @@ class _ModelEditDialogState extends State<_ModelEditDialog> {
     _output = TextEditingController(text: '${widget.row?.maxTokens ?? widget.defaultMaxTokens}');
     _images = widget.row?.images ?? false;
     _reasoning = widget.row?.reasoning ?? false;
+    _customPct = widget.row?.compactionPct != null;
+    _pct = (widget.row?.compactionPct ?? widget.autoPct).clamp(kMinCompactionPct, kMaxCompactionPct).toDouble();
     _compat = Map<String, Object>.from(widget.row?.compat ?? const {});
     _compatBranch = _compat.isEmpty ? null : _CompatCatalog.branchOf(_compat) ?? 0;
   }
@@ -1196,6 +1231,131 @@ class _ModelEditDialogState extends State<_ModelEditDialog> {
     _context.dispose();
     _output.dispose();
     super.dispose();
+  }
+
+  /// «Сжатие контекста» under the limits: auto (default percent) or a custom
+  /// 50–95 %, with the same live preview as the Settings sheet. The chosen
+  /// percent is written by the sheet's Save; changing the window keeps it.
+  Widget _compactionBlock(BuildContext context) {
+    final p = context.palette;
+    final text = Theme.of(context).textTheme;
+    final window = int.tryParse(_context.text.trim()) ?? widget.defaultContextWindow;
+    final maxOut = int.tryParse(_output.text.trim()) ?? widget.defaultMaxTokens;
+    final hasWindow = window > 0;
+    final shown = _customPct ? _pct.round() : widget.autoPct;
+    final threshold = hasWindow ? compactionThreshold(window, shown) : 0;
+    final reserve = hasWindow ? compactionReserve(window, shown) : 0;
+    final warn = hasWindow && maxOut > 0 && reserve < maxOut;
+
+    Widget option({required bool selected, required String title, required String subtitle, required VoidCallback onTap}) => InkWell(
+      borderRadius: BorderRadius.circular(8),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 5),
+        child: Row(
+          children: [
+            Icon(selected ? LucideIcons.circleDot : LucideIcons.circle, size: 17, color: selected ? p.accent : p.faint),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: text.bodyMedium?.copyWith(fontWeight: selected ? FontWeight.w600 : FontWeight.w400)),
+                  Text(subtitle, style: text.bodySmall?.copyWith(color: p.faint)),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    Widget line(String label, String value) => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 1),
+      child: Row(
+        children: [
+          Expanded(child: Text(label, style: text.bodySmall?.copyWith(color: p.muted))),
+          Text(value, style: TextStyle(fontFamily: mono, fontSize: 12.5, fontWeight: FontWeight.w600)),
+        ],
+      ),
+    );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text('Сжатие контекста', style: text.titleSmall),
+        const SizedBox(height: 2),
+        option(
+          selected: !_customPct,
+          title: 'Авто (${widget.autoPct} %)',
+          subtitle: 'Сжимать при заполнении окна на ${widget.autoPct} %',
+          onTap: () => setState(() => _customPct = false),
+        ),
+        option(
+          selected: _customPct,
+          title: 'Свой процент',
+          subtitle: 'От $kMinCompactionPct до $kMaxCompactionPct % окна',
+          onTap: () => setState(() => _customPct = true),
+        ),
+        Opacity(
+          opacity: _customPct ? 1 : 0.45,
+          child: IgnorePointer(
+            ignoring: !_customPct,
+            child: Slider(
+              value: _customPct ? _pct : widget.autoPct.clamp(kMinCompactionPct, kMaxCompactionPct).toDouble(),
+              min: kMinCompactionPct.toDouble(),
+              max: kMaxCompactionPct.toDouble(),
+              divisions: kMaxCompactionPct - kMinCompactionPct,
+              label: '${_pct.round()} %',
+              onChanged: (v) => setState(() => _pct = v.roundToDouble()),
+            ),
+          ),
+        ),
+        Row(
+          children: [
+            Text('Процент', style: text.bodySmall?.copyWith(color: p.muted)),
+            const Spacer(),
+            Text(
+              '$shown %',
+              style: TextStyle(
+                fontFamily: mono,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: _customPct ? p.accent : p.muted,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        line('Сжимать после', hasWindow ? formatTokens(threshold) : '—'),
+        line('Остаётся', hasWindow ? formatTokens(reserve) : '—'),
+        if (!hasWindow || warn) ...[
+          const SizedBox(height: 4),
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(8),
+              color: p.warning.withValues(alpha: 0.12),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(LucideIcons.circleAlert, size: 15, color: p.warning),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    !hasWindow
+                        ? 'Проверь окно модели: без контекстного окна порог не посчитать.'
+                        : 'Длинный ответ может не поместиться: остаток ${formatTokens(reserve)} меньше максимального вывода ${formatTokens(maxOut)}.',
+                    style: text.bodySmall,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
   }
 
   @override
@@ -1249,6 +1409,11 @@ class _ModelEditDialogState extends State<_ModelEditDialog> {
             ),
             const SizedBox(height: 4),
             Text('Пустые поля = значения endpoint’а (по умолчанию 128000 / 16384).', style: Theme.of(context).textTheme.bodySmall),
+            const SizedBox(height: 10),
+            AnimatedBuilder(
+              animation: Listenable.merge([_context, _output]),
+              builder: (context, _) => _compactionBlock(context),
+            ),
             const SizedBox(height: 8),
             _CompatEditor(
               branch: _compatBranch,
@@ -1289,6 +1454,7 @@ class _ModelEditDialogState extends State<_ModelEditDialog> {
               reasoning: _reasoning,
               contextWindow: int.tryParse(_context.text.trim()),
               maxTokens: int.tryParse(_output.text.trim()),
+              compactionPct: _customPct ? _pct.round() : null,
               compat: _compat.isEmpty ? null : Map<String, Object>.from(_compat),
             ));
           },
