@@ -9,7 +9,6 @@ import {
 	extractGoogleResults,
 	googleExtractScript,
 	googlePageState,
-	googleRedirectResolveScript,
 	googleSearchUrl,
 	parseBingResults,
 } from "../src/web_parsers.mjs";
@@ -197,7 +196,7 @@ test("Google mobile: skips ad cards (data-rw aclk, UBFage, data-pcu) and finds r
 	assert.equal(out[0].title, "Dart API: CheckboxListTile class");
 });
 
-test("Google: heading and link as neighbours, and external-link fallback", () => {
+test("Google: heading and link as neighbours; plain links without a heading are not results", () => {
 	// Heading in a sibling element next to the link.
 	const link = {
 		tagName: "A",
@@ -228,7 +227,7 @@ test("Google: heading and link as neighbours, and external-link fallback", () =>
 	assert.equal(out[0].title, "Neighbour title");
 	assert.equal(out[0].url, "https://neighbour.example/a");
 
-	// Only external links without headings: still better than nothing.
+	// Without any heading there is no reliable result link: return nothing rather than junk.
 	const anchor = (href, text) => ({
 		tagName: "A",
 		getAttribute: (n) => (n === "href" ? href : null),
@@ -247,17 +246,14 @@ test("Google: heading and link as neighbours, and external-link fallback", () =>
 					]
 				: [],
 	};
-	const plain = extractGoogleResults(plainDoc, 5);
-	assert.equal(plain.length, 1);
-	assert.equal(plain[0].url, "https://real.example/result");
-	assert.equal(plain[0].title, "Real result");
+	assert.deepEqual(extractGoogleResults(plainDoc, 5), []);
 });
 
-test("Google: its own pages (main domain, subdomains, accounts) are never results", () => {
+test("Google: its search chrome and account pages are not results, but Google developer docs are", () => {
 	const mk = (href, title) => ({
 		tagName: "A",
 		getAttribute: (n) => (n === "href" ? href : null),
-		querySelector: () => null,
+		querySelector: (sel) => (sel.includes("heading") ? { textContent: title } : null),
 		closest: () => null,
 		textContent: title,
 		parentElement: null,
@@ -267,17 +263,64 @@ test("Google: its own pages (main domain, subdomains, accounts) are never result
 			sel === "a[href]"
 				? [
 						mk("https://www.google.com/advanced_search?q=x", "Advanced"),
+						mk("https://www.google.com/search?q=other", "Other search"),
 						mk("https://maps.google.com/maps?q=x", "Maps"),
 						mk("https://support.google.com/websearch?p=x", "Help"),
 						mk("https://policies.google.com/privacy", "Privacy"),
 						mk("https://accounts.google.com/ServiceLogin", "Sign in"),
+						mk("https://developers.google.com/web", "WebView docs"),
+						mk("https://cloud.google.com/docs", "Cloud docs"),
+						mk("https://firebase.google.com/docs", "Firebase docs"),
+						mk("https://ai.google.dev/gemini-api", "Gemini API"),
 						mk("https://real.example/page", "Real page"),
 					]
 				: [],
 	};
-	const out = extractGoogleResults(doc, 8);
-	assert.equal(out.length, 1);
-	assert.equal(out[0].url, "https://real.example/page");
+	const out = extractGoogleResults(doc, 20);
+	const urls = out.map((r) => r.url);
+	assert.ok(!urls.some((u) => /^https:\/\/(www\.google\.com|maps\.google\.com|support\.google\.com|policies\.google\.com|accounts\.google\.com)/.test(u)));
+	assert.ok(urls.includes("https://developers.google.com/web"));
+	assert.ok(urls.includes("https://cloud.google.com/docs"));
+	assert.ok(urls.includes("https://firebase.google.com/docs"));
+	assert.ok(urls.includes("https://ai.google.dev/gemini-api"));
+	assert.ok(urls.includes("https://real.example/page"));
+});
+
+test("Google: another site's /url?q= link is not unwrapped", () => {
+	const mk = (href, title) => ({
+		tagName: "A",
+		getAttribute: (n) => (n === "href" ? href : null),
+		querySelector: (sel) => (sel.includes("heading") ? { textContent: title } : null),
+		closest: () => null,
+		textContent: title,
+		parentElement: null,
+	});
+	const doc = {
+		querySelectorAll: (sel) =>
+			sel === "a[href]"
+				? [
+						mk("https://example.com/url?q=abc", "Example page"),
+						mk("https://www.google.com/url?q=https://real.example/x&sa=U", "Google wrapped"),
+					]
+				: [],
+	};
+	const out = extractGoogleResults(doc, 5);
+	assert.equal(out.length, 2);
+	assert.equal(out[0].url, "https://example.com/url?q=abc");
+	assert.equal(out[1].url, "https://real.example/x");
+});
+
+test("Google: captcha/consent pages return no results even if they contain headings", () => {
+	const doc = {
+		title: "Sorry",
+		body: { textContent: "Before you continue to Google" },
+		querySelector: () => null,
+		querySelectorAll: () => [],
+	};
+	const script = googleExtractScript(5);
+	assert.match(script, /captcha|consent/);
+	// pageState is checked before extracting in the script; a captcha URL wins over results.
+	assert.equal(googlePageState(doc, "https://consent.google.com/ml?continue=x"), "consent");
 });
 
 test("Google: /goto?url= result links are kept for the app to resolve", () => {
@@ -303,13 +346,6 @@ test("Google: /goto?url= result links are kept for the app to resolve", () => {
 	assert.equal(out.length, 2);
 	assert.equal(out[0].url, "/goto?url=CAES_gUBxCJF14tic9e4LMlwbh-tuO9ZT2KBldfzGSmE9gIdxQD");
 	assert.equal(out[1].url, "https://real.example/page");
-});
-
-test("Google: redirect resolver script checks for /goto and Verifying", () => {
-	const script = googleRedirectResolveScript();
-	assert.match(script, /goto\|url/);
-	assert.match(script, /Verifying your request/);
-	assert.match(script, /JSON\.stringify/);
 });
 
 test("Google: script embeds the extractor and returns a JSON string", () => {

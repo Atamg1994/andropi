@@ -139,7 +139,8 @@ export function extractGoogleResults(doc, limit) {
 	const absolute = (href) => {
 		let url = str(href).trim();
 		if (!url) return "";
-		if (url.indexOf("/url?") === 0 || url.indexOf("/url?") > 0) {
+		// Only Google's own /url?q= redirect is unwrapped; another site's /url?q= is a real page.
+		if (/^(https?:\/\/(www\.)?google\.[a-z.]+)?\/url\?/i.test(url)) {
 			const q = url.match(/[?&](?:q|url)=([^&]+)/);
 			if (q) {
 				try {
@@ -173,13 +174,37 @@ export function extractGoogleResults(doc, limit) {
 		return false;
 	};
 
-	// Google's own pages are never results: any Google-owned host (www.google.com, maps.google.com,
-	// support.google.com, policies.google.com, accounts.google.com, ...), except googleusercontent.
-	const googleOwn = (url) => /^https?:\/\/([^/]+\.)*(google\.[a-z.]+|google\.com|googleusercontent\.com|gstatic\.com)(\/|$)/i.test(url);
+	// Google's search chrome and account/consent pages are never results, but Google's
+	// developer documentation (developers.google.com, cloud.google.com, firebase.google.com,
+	// ai.google.dev, ...) is a perfectly good result.
+	const googleOwn = (url) =>
+		/^https?:\/\/((www\.)?google\.[a-z]{2,3}(\.[a-z]{2})?|maps\.google\.[a-z.]+|support\.google\.[a-z.]+|policies\.google\.[a-z.]+|accounts\.google\.[a-z.]+|consent\.google\.[a-z.]+|translate\.google\.[a-z.]+|webcache\.googleusercontent\.com|([^/]+\.)?googleusercontent\.com|gstatic\.com)(\/|$)/i.test(
+			url,
+		);
 
 	const snippetOf = (a, title) => {
 		// The snippet sits next to the link (e.g. Google's div.VwiC3b), not inside it:
-		// take the text of the nearest container that has more text than the link itself.
+		// prefer the clampi block of the result, then fall back to the nearest container
+		// that has more text than the link itself.
+		try {
+			let block = a;
+			for (let i = 0; i < 8 && block.parentElement; i++) {
+				block = block.parentElement;
+				if (block.getAttribute && block.getAttribute("data-hveid")) break;
+				try {
+					if (block.querySelectorAll("a h3, a [role='heading']").length > 1) break;
+				} catch {}
+			}
+			if (block && typeof block.querySelectorAll === "function") {
+				const cands = block.querySelectorAll("[data-snf], [style*='line-clamp'], .VwiC3b");
+				for (let i = 0; i < cands.length; i++) {
+					const x = cands[i];
+					if (a.contains && a.contains(x)) continue;
+					const t = clean(x.textContent);
+					if (t && t !== title) return t;
+				}
+			}
+		} catch {}
 		const linkText = clean(a.textContent);
 		let box = a;
 		let containerText = "";
@@ -217,7 +242,12 @@ export function extractGoogleResults(doc, limit) {
 		if (!/^https?:\/\//i.test(url) && !isResolvable(url)) continue;
 		push(title, url, snippetOf(a, title));
 	}
-	if (out.length > 0) return out;
+	if (out.length > 0) {
+		try {
+			extractGoogleResults.__pass = 1;
+		} catch {}
+		return out;
+	}
 
 	// 2. A heading whose link is an ancestor, a descendant of an ancestor, or a nearby sibling.
 	const headings = doc && typeof doc.querySelectorAll === "function" ? doc.querySelectorAll("h3, [role='heading']") : [];
@@ -265,19 +295,12 @@ export function extractGoogleResults(doc, limit) {
 		if (!/^https?:\/\//i.test(url) && !isResolvable(url)) continue;
 		push(title, url, snippetOf(a, title));
 	}
-	if (out.length > 0) return out;
-
-	// 3. Last resort: external links (Google's own chrome is relative or on google.com).
-	for (let i = 0; i < list.length; i++) {
-		const a = list[i];
-		if (!a || typeof a.getAttribute !== "function") continue;
-		const href = str(a.getAttribute("href"));
-		if (!href || isAd(a, href)) continue;
-		const url = absolute(href);
-		if (!/^https?:\/\//i.test(url) || googleOwn(url)) continue;
-		const text = clean(a.textContent);
-		if (text.length < 3) continue;
-		push(text, url, snippetOf(a, text));
+	// No last-resort pass over arbitrary links: an empty answer makes the search move on
+	// to the next engine (Bing) instead of returning Google's own chrome as results.
+	if (out.length > 0) {
+		try {
+			extractGoogleResults.__pass = 2;
+		} catch {}
 	}
 	return out;
 }
@@ -368,8 +391,10 @@ export function googleExtractScript(limit) {
 	const extract = ${extractGoogleResults.toString()};
 	const diag = ${googleDiagnostics.toString()};
 	const pageState = ${googlePageState.toString()};
-	const results = extract(document, ${max});
-	const state = results.length > 0 ? "results" : pageState(document, location.href);
+	const initial = pageState(document, location.href);
+	const blocked = initial === "captcha" || initial === "consent";
+	const results = blocked ? [] : extract(document, ${max});
+	const state = results.length > 0 ? "results" : initial;
 	if (state === "verifying") {
 		try {
 			const btn = Array.from(document.querySelectorAll("a,button,input[type=submit]")).find((el) =>
@@ -378,27 +403,7 @@ export function googleExtractScript(limit) {
 			if (btn) btn.click();
 		} catch {}
 	}
-	return JSON.stringify({ state, url: location.href, title: document.title, results, diag: diag(document) });
-})()`;
-}
-
-/**
- * Script for resolving a `/goto?url=...` link: it is done once the page is no
- * longer a Google redirect (`/goto?` / `/url?`), or once Google shows the
- * "Verifying your request … Continue" pause (which is clicked, then waited on).
- */
-export function googleRedirectResolveScript() {
-	return `(() => {
-	let state = /google\\.[a-z.]+\\/(goto|url)\\?/i.test(location.href) ? "loading" : "results";
-	try {
-		if (state === "loading" && /Verifying your request|Проверяем запрос|Проверка запроса|Перевіряємо запит/i.test(document.body && document.body.textContent || "")) {
-			const btn = Array.from(document.querySelectorAll("a,button,input[type=submit]")).find((el) =>
-				/^(Continue|Продолжить|Продовжити)$/i.test((el.textContent || el.value || "").trim()),
-			);
-			if (btn) btn.click();
-		}
-	} catch {}
-	return JSON.stringify({ state, url: location.href, title: document.title, results: [] });
+	return JSON.stringify({ state, url: location.href, title: document.title, results, pass: Number(extract.__pass) || 0, diag: diag(document) });
 })()`;
 }
 

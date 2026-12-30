@@ -18,7 +18,6 @@ import {
 	cleanResults,
 	decodeWebViewResult,
 	googleExtractScript,
-	googleRedirectResolveScript,
 	googleSearchUrl,
 	parseBingResults,
 } from "./web_parsers.mjs";
@@ -87,96 +86,60 @@ async function googleWebView(d: SearchWebViewArgs, q: string, n: number): Promis
 	if (state === "captcha" || state === "consent") throw new Error(`Google asked for ${state} (user did not confirm)`);
 	if (answer.error) throw new Error(String(answer.error));
 	const found = cleanResults(answer.results, n, "Google via WebView", true);
-	// Google wraps some results in opaque `/goto?url=CAES...` tokens. They can only be
-	// resolved by the server: the app opens the link in the same WebView and reads the
-	// final location. Resolve several at once, with a short budget each, so one slow
-	// destination never turns a search into half a minute.
-	const results: SearchResult[] = [];
-	const toResolve: SearchResult[] = [];
-	for (const r of found) {
-		if (/^https?:\/\//i.test(r.url)) results.push(r);
-		else toResolve.push(r);
-	}
-	if (toResolve.length) {
-		const resolved = await Promise.all(toResolve.map((r) => resolveGoogleRedirect(d, r)));
-		for (const r of resolved) {
-			if (r) results.push(r);
-		}
-	}
-	if (results.length === 0) throw new Error("Google via WebView returned no results");
-	d.log(`webview: results=${results.length}`);
+	// Google wraps some results in opaque `/goto?url=CAES...` tokens: resolve them in
+	// parallel over HTTP; unresolved ones keep the /goto link (web_fetch follows it).
+	const results: SearchResult[] = await Promise.all(
+		found.map((r) => (/^https?:\/\//i.test(r.url) ? r : resolveGoogleRedirect(d, r))),
+	);
+	const unresolved = results.filter((r) => !/^https?:\/\//i.test(r.url)).length;
+	d.log(
+		`webview: results=${results.length} pass=${answer.pass ?? 0} goto=${unresolved} resolved=${results.length - unresolved} state=${state} url=${String(answer.url ?? "").slice(0, 160)}`,
+	);
 	return results;
 }
 
 /**
  * Google's `/goto?url=CAES…` links are opaque tokens, but the redirect itself is a
- * plain HTTP 302 with a Location header, so the host follows it over HTTP (fast,
- * parallel). If Google insists on the browser (cookie/consent), the app's WebView
- * is used as a fallback.
+ * plain HTTP 302 with a Location header, so the host follows it over HTTP (fast and
+ * parallel). If the redirect cannot be resolved in time, the original link is kept:
+ * web_fetch follows it when the page is actually read.
  */
-async function resolveGoogleRedirect(d: SearchWebViewArgs, r: SearchResult): Promise<SearchResult | null> {
-	let url = `https://www.google.com${r.url}`;
-	for (let hop = 0; hop < 5; hop++) {
-		let res: Response;
-		try {
-			res = await fetch(url, {
-				redirect: "manual",
-				headers: { "User-Agent": UA, Accept: "text/html,application/xhtml+xml" },
-				signal: d.signal,
-			});
-		} catch (e) {
-			if (d.signal?.aborted) throw e;
-			d.log(`redirect fetch failed: ${String((e as Error)?.message ?? e)}`);
-			break;
-		}
-		const location = res.headers.get("location");
-		try {
-			await res.body?.cancel();
-		} catch {}
-		if (!location) {
-			d.log(`redirect hop ${hop}: HTTP ${res.status} without Location`);
-			break;
-		}
-		let next: string;
-		try {
-			next = new URL(location, url).href;
-		} catch {
-			break;
-		}
-		if (!/^https?:\/\//i.test(next)) break;
-		if (/google\.[a-z.]+\/(goto|url)\?/i.test(next)) {
-			url = next;
-			continue;
-		}
-		d.log(`webview: resolved ${next}`);
-		return { ...r, url: next };
-	}
-	return resolveGoogleRedirectInWebView(d, r);
-}
-
-async function resolveGoogleRedirectInWebView(d: SearchWebViewArgs, r: SearchResult): Promise<SearchResult | null> {
-	if (!d.webview) return null;
-	const url = `https://www.google.com${r.url}`;
+async function resolveGoogleRedirect(d: SearchWebViewArgs, r: SearchResult): Promise<SearchResult> {
+	const original = `https://www.google.com${r.url}`;
+	const timeout = AbortSignal.timeout(4000);
+	const signal = d.signal ? AbortSignal.any([d.signal, timeout]) : timeout;
+	let url = original;
 	try {
-		// The app opens the link in the same WebView and polls until the page is no
-		// longer a Google /goto (or /url) redirect; the answer carries the final URL.
-		const raw = await d.webview({
-			url,
-			query: "",
-			script: googleRedirectResolveScript(),
-			timeoutMs: 8000,
-		});
-		const answer = decodeWebViewResult(raw) as any;
-		const final = typeof answer?.url === "string" ? answer.url : "";
-		if (/^https?:\/\//i.test(final) && !/google\.[a-z.]+\/(goto|url)\?/i.test(final)) {
-			d.log(`webview: resolved ${final}`);
-			return { ...r, url: final };
+		for (let hop = 0; hop < 5; hop++) {
+			const res = await fetch(url, { redirect: "manual", headers: { "User-Agent": UA }, signal });
+			const location = res.headers.get("location");
+			try {
+				await res.body?.cancel();
+			} catch {}
+			if (!location) {
+				d.log(`redirect hop ${hop}: HTTP ${res.status} without Location`);
+				break;
+			}
+			let next: string;
+			try {
+				next = new URL(location, url).href;
+			} catch {
+				break;
+			}
+			if (!/^https?:\/\//i.test(next) || /consent\.google\.|\/sorry\//i.test(next)) break;
+			if (/google\.[a-z.]+\/(goto|url)\?/i.test(next)) {
+				url = next;
+				continue;
+			}
+			d.log(`redirect resolved -> ${next}`);
+			return { ...r, url: next };
 		}
-		d.log(`webview: resolve gave ${final.slice(0, 160)}`);
 	} catch (e) {
-		d.log(`webview: resolve failed: ${String((e as Error)?.message ?? e)}`);
+		if (d.signal?.aborted) throw e;
+		d.log(`redirect failed: ${String((e as Error)?.message ?? e)}`);
 	}
-	return null;
+	// Keep the working /goto link instead of dropping the result.
+	return { ...r, url: original };
 }
 
 async function tavilySearch(q: string, n: number, key: string, signal?: AbortSignal): Promise<SearchResult[]> {
@@ -341,10 +304,14 @@ export async function webSearch(q: string, n: number, opts: SearchOptions) {
 	attempts.push([
 		"google-webview",
 		async () => {
+			const t0 = Date.now();
 			try {
-				return await googleWebView(d, q, n);
-			} finally {
-				log("webview: done");
+				const res = await googleWebView(d, q, n);
+				log(`summary engine=google-webview count=${res.length} total_ms=${Date.now() - t0}`);
+				return res;
+			} catch (e) {
+				log(`summary engine=google-webview count=0 total_ms=${Date.now() - t0} err=${String((e as Error)?.message ?? e).slice(0, 200)}`);
+				throw e;
 			}
 		},
 	]);
