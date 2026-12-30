@@ -33,7 +33,12 @@ class WebViewSearchService {
   bool _pumping = false;
   Route<void>? _modalRoute;
   BuildContext? _modalContext;
-  String? _lastPageUrl;
+  String? _lastMainFrameError;
+
+  static bool _isGoogleHost(String url) {
+    final host = Uri.tryParse(url)?.host ?? '';
+    return host == 'google.com' || host.endsWith('.google.com') || RegExp(r'\.google\.[a-z]+$').hasMatch(host);
+  }
 
   void start() {
     _sub ??= agent.client.records.listen(_onRecord);
@@ -118,8 +123,21 @@ class WebViewSearchService {
       ..setBackgroundColor(Colors.white)
       ..setNavigationDelegate(
         NavigationDelegate(
+          onNavigationRequest: (nav) {
+            // Search pages may only live on Google (including consent and /sorry).
+            if (nav.isForMainFrame && !_isGoogleHost(nav.url)) {
+              _log('blocked navigation ${_safeUrl(nav.url)}');
+              return NavigationDecision.prevent;
+            }
+            return NavigationDecision.navigate;
+          },
           onPageFinished: (url) => _log('page finished ${_safeUrl(url)}'),
-          onWebResourceError: (err) => _log('resource error ${err.errorCode} ${err.description}'),
+          onWebResourceError: (err) {
+            if (err.isForMainFrame == true) {
+              _lastMainFrameError = '${err.errorCode} ${err.description ?? ''}'.trim();
+              _log('main frame error $_lastMainFrameError');
+            }
+          },
         ),
       );
     final platform = c.platform;
@@ -145,7 +163,19 @@ class WebViewSearchService {
 
   Future<void> _run(_Request req) async {
     final controller = _ensureController();
+    final started = DateTime.now();
+    // A normal answer (results or not) must come fast so the next engine (Bing) can
+    // step in; the long timeout is only for a captcha/consent the user is solving.
+    var deadline = started.add(const Duration(seconds: 25));
+    final hardDeadline = started.add(Duration(milliseconds: req.timeoutMs));
+    final backgroundGiveUp = started.add(const Duration(seconds: 5));
+    _lastMainFrameError = null;
     try {
+      // Mark the old document: until the new one replaces it, its DOM belongs to the
+      // previous search (a repeated query has the same URL, so URL comparison is not enough).
+      try {
+        await controller.runJavaScript('window.__andropiOld = true');
+      } catch (_) {}
       await controller.loadRequest(Uri.parse(req.url));
     } catch (e) {
       _log('load failed request=${req.requestId} ${_short(e)}');
@@ -153,13 +183,6 @@ class WebViewSearchService {
       return;
     }
 
-    final started = DateTime.now();
-    final deadline = started.add(Duration(milliseconds: req.timeoutMs));
-    final visibleAfter = started.add(const Duration(seconds: 20));
-    final backgroundGiveUp = started.add(const Duration(seconds: 5));
-    // While the previous page is still on screen (load not committed yet) its DOM
-    // belongs to the old request, so answers from it are ignored.
-    final staleUrl = _lastPageUrl;
     var attempts = 0;
     var modalShown = false;
     var modalIsHelp = false;
@@ -180,9 +203,15 @@ class WebViewSearchService {
         await _reply(req, error: 'User closed the Google page before results appeared');
         return;
       }
+      if (_lastMainFrameError != null) {
+        final err = _lastMainFrameError!;
+        _log('request=${req.requestId} main frame error: $err');
+        await _reply(req, error: 'WebView could not load Google: $err');
+        return;
+      }
       attempts++;
       final life = WidgetsBinding.instance.lifecycleState;
-      final inBackground = life != null && life != AppLifecycleState.resumed;
+      final inBackground = life == AppLifecycleState.paused || life == AppLifecycleState.hidden;
       if (inBackground && DateTime.now().isAfter(backgroundGiveUp)) {
         _log('request=${req.requestId} app is in background, giving up');
         await _reply(req, error: 'AndroPI is in the background: Google via WebView needs the app open');
@@ -190,6 +219,11 @@ class WebViewSearchService {
       }
       Object? raw;
       try {
+        final old = await controller.runJavaScriptReturningResult('window.__andropiOld === true');
+        if ('$old' == 'true') {
+          if (attempts % 10 == 0) _log('poll request=${req.requestId} attempt=$attempts old page');
+          continue;
+        }
         raw = await controller.runJavaScriptReturningResult(req.script);
       } catch (e) {
         if (attempts % 10 == 0) _log('poll request=${req.requestId} attempt=$attempts eval error ${_short(e)}');
@@ -197,35 +231,16 @@ class WebViewSearchService {
       }
       if (attempts == 1) _log('page request=${req.requestId} ${_short(raw).substring(0, _short(raw).length > 240 ? 240 : _short(raw).length)}');
       final answer = unwrapWebViewSearchAnswer(raw);
-      final pageUrl = answer?['url'] as String? ?? '';
-      final resolving = req.url.contains('/goto?') || req.url.contains('/url?');
-      // While the previous page is still on screen (the new load has not committed
-      // yet) its DOM belongs to the old request, so answers from it are ignored.
-      if (answer != null && !resolving && staleUrl != null && pageUrl.isNotEmpty && pageUrl == staleUrl) continue;
-      // A redirect resolution is done once the page left Google's own domain
-      // (an external site loads its own DOM); same-origin hops stay pending.
-      if (answer != null && resolving) {
-        final host = Uri.tryParse(pageUrl)?.host ?? '';
-        if (host.isEmpty || host.endsWith('google.com') || host.contains('.google.')) {
-          if (attempts % 5 == 1) _log('resolve request=${req.requestId} attempt=$attempts page=$pageUrl');
-          continue;
-        }
-      }
-      if (pageUrl.isNotEmpty) _lastPageUrl = pageUrl;
       if (answer == null) {
         if (attempts % 10 == 0) _log('poll request=${req.requestId} attempt=$attempts answer=${_short(raw)}');
         continue;
       }
-      final state = resolving ? 'results' : (answer['state'] as String? ?? '').toLowerCase();
+      final pageUrl = answer['url'] as String? ?? '';
+      final state = (answer['state'] as String? ?? '').toLowerCase();
       final count = (answer['results'] as List?)?.length ?? 0;
-      if (modalShown && _modalClosedByUser) {
-        _log('request=${req.requestId} user closed the Google page');
-        await _reply(req, error: 'User closed the Google page before results appeared');
-        return;
-      }
       final diag = answer['diag'];
       if (attempts == 1 || attempts % 4 == 1 || state == 'results' || state == 'captcha' || state == 'consent') {
-        final full = attempts == 1 || attempts == 5 || attempts == 13 || state != 'loading';
+        final full = attempts == 1 || attempts == 5 || state != 'loading';
         final shown = diag is Map
             ? (full
                 ? diag
@@ -236,18 +251,13 @@ class WebViewSearchService {
                     if (diag['title'] != null) 'title': diag['title'],
                   })
             : diag;
-        _log('poll request=${req.requestId} attempt=$attempts state=$state results=$count diag=${shown ?? '{}'}');
+        _log('poll request=${req.requestId} attempt=$attempts state=$state results=$count pass=${answer['pass'] ?? 0} diag=${shown ?? '{}'}');
       }
-      if (attempts == 1 || attempts == 9 || attempts == 17) {
+      if (attempts == 1 || attempts == 9) {
         final rawText = _short(raw);
         _log('raw request=${req.requestId} attempt=$attempts ${rawText.length > 6000 ? rawText.substring(0, 6000) : rawText}');
       }
       if (state == 'results') {
-        if (resolving) {
-          _log('redirect resolved request=${req.requestId} to $pageUrl');
-          await _reply(req, value: raw is String ? raw : jsonEncode(raw));
-          return;
-        }
         // Google renders results in waves: wait until the count stops growing
         // (two equal polls) or fills the page, so the answer is not half a page.
         if (count == lastCount) {
@@ -260,11 +270,17 @@ class WebViewSearchService {
         final waited = DateTime.now().difference(firstResultsAt);
         final settled = stableCount >= 2 || count >= 10 || waited > const Duration(seconds: 5);
         if (!settled) continue;
-        _log('results request=${req.requestId} count=$count attempts=$attempts');
+        final total = DateTime.now().difference(started).inMilliseconds;
+        _log(
+          'results request=${req.requestId} count=$count pass=${answer['pass'] ?? 0} attempts=$attempts '
+          'first_results_ms=${DateTime.now().difference(firstResultsAt).inMilliseconds} total_ms=$total url=${_safeUrl(pageUrl)}',
+        );
         await _reply(req, value: raw is String ? raw : jsonEncode(raw));
         return;
       }
       if (state == 'captcha' || state == 'consent') {
+        // The user may need a while: allow the full request timeout from now on.
+        deadline = hardDeadline;
         final title = state == 'captcha' ? 'Google просит проверку' : 'Google просит согласие на cookies';
         final message = state == 'captcha'
             ? 'Пройди проверку ниже — поиск продолжится сам, окно закроется.'
@@ -272,25 +288,22 @@ class WebViewSearchService {
         if (!modalShown) {
           modalShown = true;
           modalIsHelp = true;
+          _log('request=${req.requestId} needs user: $state url=${_safeUrl(pageUrl)}');
           _showModal(req, title: title, message: message);
         } else if (modalIsHelp) {
           _modalKey?.currentState?.update(title, message);
         }
         continue;
       }
-      // Still loading: after 20 s show the page so the user sees what is going on.
-      if (!modalShown && DateTime.now().isAfter(visibleAfter)) {
-        modalShown = true;
-        modalIsHelp = false;
-        _showModal(
-          req,
-          title: 'Поиск Google…',
-          message: 'Страница открыта, ждём результаты. Закроешь окно — поиск пойдёт другим способом.',
-        );
+      // The verify interstitial stays on the page; the script already pressed Continue.
+      if (state == 'verifying' && DateTime.now().isAfter(backgroundGiveUp)) {
+        _log('request=${req.requestId} stuck on verifying interstitial, giving up');
+        await _reply(req, error: 'Google keeps asking to verify the request');
+        return;
       }
     }
     _log('timeout request=${req.requestId} after $attempts polls');
-    await _reply(req, error: 'Google via WebView timed out after ${attempts} polls');
+    await _reply(req, error: 'Google via WebView timed out after $attempts polls');
   }
 
   bool _modalClosedByUser = false;
