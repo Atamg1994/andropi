@@ -113,33 +113,16 @@ export function googlePageState(doc, href) {
  */
 export function extractGoogleResults(doc, limit) {
 	const str = (v) => (v == null ? "" : String(v));
+	const clean = (v) => str(v).replace(/\s+/g, " ").trim();
 	const out = [];
 	const seen = {};
 	const max = Number(limit) > 0 ? Number(limit) : 8;
-	const list = doc && typeof doc.querySelectorAll === "function" ? doc.querySelectorAll("a") : [];
-	const anchors = Array.isArray(list) ? list : list && typeof list.length === "number" ? Array.from(list) : [];
-	for (let i = 0; i < anchors.length; i++) {
-		const a = anchors[i];
-		const h3 = a && typeof a.querySelector === "function" ? a.querySelector("h3") : null;
-		if (!h3) continue;
-		let href = a.getAttribute ? str(a.getAttribute("href")) : "";
-		if (!href) continue;
-		if (/[?&]aclk=|[?&]adurl=|googleadservices/.test(href)) continue;
-		let ad = false;
-		if (typeof a.closest === "function") {
-			try {
-				if (
-					a.closest(
-						"[data-text-ad], [aria-label='\\u0420\\u0435\\u043a\\u043b\\u0430\\u043c\\u0430'], [aria-label='Sponsored'], [aria-label='\\u041e\\u0431\\u044a\\u044f\\u0432\\u043b\\u0435\\u043d\\u0438\\u0435'], [aria-label='Ads']",
-					)
-				)
-					ad = true;
-			} catch {}
-		}
-		if (ad) continue;
-		let url = href;
-		if (url.indexOf("/url?") === 0 || url.indexOf("/url?") > 0) {
-			const q = url.match(/[?&]q=([^&]+)/) || url.match(/[?&]url=([^&]+)/);
+
+	const absolute = (href) => {
+		let url = str(href).trim();
+		if (!url) return "";
+		if (url.indexOf("/url?") >= 0) {
+			const q = url.match(/[?&](?:q|url)=([^&]+)/);
 			if (q) {
 				try {
 					url = decodeURIComponent(q[1]);
@@ -147,19 +130,81 @@ export function extractGoogleResults(doc, limit) {
 			}
 		}
 		if (url.indexOf("//") === 0) url = `https:${url}`;
-		// Relative leftovers (/search?q=..., /preferences) are Google's own chrome, not results.
-		if (!/^https?:\/\//i.test(url)) continue;
-		const title = str(h3.textContent).replace(/\s+/g, " ").trim();
-		if (!title) continue;
-		let snippet = "";
-		if (typeof a.closest === "function") {
+		return url;
+	};
+
+	const isAd = (a, href) => {
+		if (/[?&]aclk=|[?&]adurl=|googleadservices|\/aclk\//.test(str(href))) return true;
+		if (a && typeof a.closest === "function") {
 			try {
-				const box = a.closest("div.g, div.MjjYud, div[data-hveid], div");
-				if (box) snippet = str(box.textContent).replace(/\s+/g, " ").trim();
+				if (
+					a.closest(
+						"[data-text-ad], [aria-label='\u0420\u0435\u043a\u043b\u0430\u043c\u0430'], [aria-label='Sponsored'], [aria-label='\u041e\u0431\u044a\u044f\u0432\u043b\u0435\u043d\u0438\u0435'], [aria-label='Ads']",
+					)
+				)
+					return true;
 			} catch {}
-			if (!snippet) snippet = str(a.textContent).replace(/\s+/g, " ").trim();
-		} else {
-			snippet = str(a.textContent).replace(/\s+/g, " ").trim();
+		}
+		return false;
+	};
+
+	// Candidates: a link that carries a heading. Google now uses both <h3> and
+	// <div role="heading" aria-level="3">, so match both, but always by meaning
+	// (link + heading), never by its random CSS class names.
+	const pairs = [];
+	const links = doc && typeof doc.querySelectorAll === "function" ? doc.querySelectorAll("a[href]") : [];
+	for (let i = 0; i < links.length; i++) {
+		const a = links[i];
+		if (!a || typeof a.querySelector !== "function") continue;
+		let heading = null;
+		try {
+			heading = a.querySelector("h3, [role='heading']");
+		} catch {}
+		if (heading) pairs.push({ a, heading });
+	}
+	// Fallback when the heading and the link are neighbours instead of nested.
+	const addHeadingPairs = () => {
+		if (!doc || typeof doc.querySelectorAll !== "function") return;
+		let headings = [];
+		try {
+			headings = doc.querySelectorAll("h3, [role='heading']");
+		} catch {}
+		for (let i = 0; i < headings.length; i++) {
+			const h = headings[i];
+			let a = null;
+			if (h && typeof h.querySelector === "function") {
+				try {
+					a = h.querySelector("a[href]");
+				} catch {}
+			}
+			if (!a && h && h.parentElement && typeof h.parentElement.querySelector === "function") {
+				try {
+					a = h.parentElement.querySelector("a[href]");
+				} catch {}
+			}
+			if (a && pairs.indexOf(a) < 0) pairs.push({ a, heading: h });
+		}
+	};
+	if (pairs.length === 0) addHeadingPairs();
+
+	for (let i = 0; i < pairs.length; i++) {
+		const a = pairs[i].a;
+		const href = a && typeof a.getAttribute === "function" ? str(a.getAttribute("href")) : "";
+		if (!href) continue;
+		if (isAd(a, href)) continue;
+		const url = absolute(href);
+		if (!/^https?:\/\//i.test(url)) continue;
+		const title = clean(pairs[i].heading.textContent);
+		if (!title) continue;
+		let box = a;
+		let snippet = "";
+		for (let up = 0; up < 4 && box; up++) {
+			const text = clean(box.textContent);
+			if (text.length > title.length + 20 || up === 3 || !box.parentElement) {
+				snippet = text;
+				break;
+			}
+			box = box.parentElement;
 		}
 		if (snippet.indexOf(title) === 0) snippet = snippet.slice(title.length).trim();
 		if (seen[url]) continue;
@@ -167,7 +212,40 @@ export function extractGoogleResults(doc, limit) {
 		out.push({ title, url, snippet: snippet.slice(0, 400) });
 		if (out.length >= max) break;
 	}
+	if (out.length === 0) {
+		addHeadingPairs();
+		for (let i = 0; i < pairs.length; i++) {
+			const a = pairs[i].a;
+			const href = a && typeof a.getAttribute === "function" ? str(a.getAttribute("href")) : "";
+			if (!href || isAd(a, href)) continue;
+			const url = absolute(href);
+			if (!/^https?:\/\//i.test(url)) continue;
+			const title = clean(pairs[i].heading.textContent);
+			if (!title || seen[url]) continue;
+			seen[url] = true;
+			out.push({ title, url, snippet: "" });
+			if (out.length >= max) break;
+		}
+	}
 	return out;
+}
+
+/** Counts for the log: enough to see in one run why extraction found nothing. */
+export function googleDiagnostics(doc) {
+	const count = (sel) => {
+		try {
+			return doc && typeof doc.querySelectorAll === "function" ? doc.querySelectorAll(sel).length : 0;
+		} catch {
+			return 0;
+		}
+	};
+	const title = doc && typeof doc.title === "string" ? doc.title : "";
+	return {
+		anchors: count("a[href]"),
+		h3: count("h3"),
+		headings: count("[role='heading']"),
+		title: String(title).slice(0, 120),
+	};
 }
 
 /**
@@ -178,10 +256,11 @@ export function googleExtractScript(limit) {
 	const max = Number(limit) > 0 ? Number(limit) : 8;
 	return `(() => {
 	const extract = ${extractGoogleResults.toString()};
+	const diag = ${googleDiagnostics.toString()};
 	const pageState = ${googlePageState.toString()};
 	const results = extract(document, ${max});
 	const state = results.length > 0 ? "results" : pageState(document, location.href);
-	return JSON.stringify({ state, url: location.href, title: document.title, results });
+	return JSON.stringify({ state, url: location.href, title: document.title, results, diag: diag(document) });
 })()`;
 }
 

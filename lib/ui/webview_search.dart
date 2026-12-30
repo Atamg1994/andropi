@@ -117,8 +117,8 @@ class WebViewSearchService {
       ..setBackgroundColor(Colors.white)
       ..setNavigationDelegate(
         NavigationDelegate(
-          onPageStarted: (url) => _log('page started $_safeUrl(url)'),
-          onPageFinished: (url) => _log('page finished $_safeUrl(url)'),
+          onPageStarted: (url) => _log('page started ${_safeUrl(url)}'),
+          onPageFinished: (url) => _log('page finished ${_safeUrl(url)}'),
           onWebResourceError: (err) => _log('resource error ${err.errorCode} ${err.description}'),
         ),
       );
@@ -179,6 +179,17 @@ class WebViewSearchService {
         await _reply(req, error: 'AndroPI is in the background: Google via WebView needs the app open');
         return;
       }
+      if (attempts == 1) {
+        // First poll: see what is on the page (URL, title, counts) for the log.
+        try {
+          final where = await controller.runJavaScriptReturningResult(
+            'JSON.stringify({url: location.href, title: document.title, links: document.querySelectorAll("a[href]").length, h3: document.querySelectorAll("h3").length, headings: document.querySelectorAll("[role=heading]").length})',
+          );
+          _log('page request=${req.requestId} ${_short(where)}');
+        } catch (e) {
+          _log('page request=${req.requestId} eval error ${_short(e)}');
+        }
+      }
       Object? raw;
       try {
         raw = await controller.runJavaScriptReturningResult(req.script);
@@ -193,8 +204,13 @@ class WebViewSearchService {
       }
       final state = (answer['state'] as String? ?? '').toLowerCase();
       final count = (answer['results'] as List?)?.length ?? 0;
-      if (attempts % 4 == 1 || state == 'results' || state == 'captcha' || state == 'consent') {
-        _log('poll request=${req.requestId} attempt=$attempts state=$state results=$count');
+      final diag = answer['diag'];
+      if (attempts == 1 || attempts % 4 == 1 || state == 'results' || state == 'captcha' || state == 'consent') {
+        _log('poll request=${req.requestId} attempt=$attempts state=$state results=$count diag=${diag ?? '{}'}');
+      }
+      if (attempts == 1) {
+        final rawText = _short(raw);
+        _log('raw request=${req.requestId} ${rawText.length > 500 ? rawText.substring(0, 500) : rawText}');
       }
       if (state == 'results') {
         _log('results request=${req.requestId} count=$count');

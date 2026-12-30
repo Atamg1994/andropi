@@ -93,26 +93,34 @@ test("cleanResults keeps only http(s), dedupes, caps lengths and count", () => {
 // Google extraction (structure, ads, redirects)
 
 /** A tiny DOM stub: enough for extractGoogleResults (querySelectorAll/getAttribute/textContent/closest). */
-function fakeDom(anchors) {
+function fakeDom(anchors, { headings = [], title = "" } = {}) {
 	return {
+		title,
 		querySelectorAll(sel) {
-			assert.equal(sel, "a");
-			return anchors;
+			if (sel === "a" || sel === "a[href]") return anchors;
+			if (sel === "h3") return anchors.filter((a) => a.headingTag === "h3");
+			if (sel === "h3, [role='heading']" || sel === "[role='heading']") return headings;
+			return [];
 		},
 	};
 }
 
-function anchor({ href, title, text = "", ad = false }) {
-	return {
+function anchor({ href, title, text = "", ad = false, tag = "h3" }) {
+	const box = { textContent: text + " " + title, parentElement: null };
+	const a = {
+		headingTag: tag,
+		parentElement: box,
 		textContent: text + " " + title,
 		getAttribute: (n) => (n === "href" ? href : null),
-		querySelector: (sel) => (sel === "h3" ? { textContent: title } : null),
+		querySelector: (sel) => (sel.includes("h3") || sel.includes("heading") ? { textContent: title } : null),
 		closest: (sel) => {
 			if (ad && sel.includes("data-text-ad")) return { textContent: text + " " + title };
 			if (sel === "div.g, div.MjjYud, div[data-hveid], div") return { textContent: text + " " + title };
 			return null;
 		},
 	};
+	box.parentElement = null;
+	return a;
 }
 
 test("Google: extracts a>h3 results, resolves /url?q= redirects, skips ads, dedupes", () => {
