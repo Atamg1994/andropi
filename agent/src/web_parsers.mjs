@@ -162,7 +162,8 @@ export function extractGoogleResults(doc, limit) {
 		} catch {}
 		if (heading) pairs.push({ a, heading });
 	}
-	// Fallback when the heading and the link are neighbours instead of nested.
+	// Fallback when the heading and the link are neighbours instead of nested:
+	// walk a few parents up from each heading and take the first link there.
 	const addHeadingPairs = () => {
 		if (!doc || typeof doc.querySelectorAll !== "function") return;
 		let headings = [];
@@ -172,17 +173,16 @@ export function extractGoogleResults(doc, limit) {
 		for (let i = 0; i < headings.length; i++) {
 			const h = headings[i];
 			let a = null;
-			if (h && typeof h.querySelector === "function") {
-				try {
-					a = h.querySelector("a[href]");
-				} catch {}
+			let el = h;
+			for (let up = 0; up < 5 && el && !a; up++) {
+				if (typeof el.querySelector === "function") {
+					try {
+						a = el.querySelector("a[href]");
+					} catch {}
+				}
+				el = el.parentElement;
 			}
-			if (!a && h && h.parentElement && typeof h.parentElement.querySelector === "function") {
-				try {
-					a = h.parentElement.querySelector("a[href]");
-				} catch {}
-			}
-			if (a && pairs.indexOf(a) < 0) pairs.push({ a, heading: h });
+			if (a && pairs.every((p) => p.a !== a)) pairs.push({ a, heading: h });
 		}
 	};
 	if (pairs.length === 0) addHeadingPairs();
@@ -212,19 +212,41 @@ export function extractGoogleResults(doc, limit) {
 		out.push({ title, url, snippet: snippet.slice(0, 400) });
 		if (out.length >= max) break;
 	}
-	if (out.length === 0) {
-		addHeadingPairs();
-		for (let i = 0; i < pairs.length; i++) {
-			const a = pairs[i].a;
+	const collect = (list) => {
+		for (let i = 0; i < list.length; i++) {
+			const a = list[i].a;
 			const href = a && typeof a.getAttribute === "function" ? str(a.getAttribute("href")) : "";
 			if (!href || isAd(a, href)) continue;
 			const url = absolute(href);
 			if (!/^https?:\/\//i.test(url)) continue;
-			const title = clean(pairs[i].heading.textContent);
+			const title = clean(list[i].heading.textContent);
 			if (!title || seen[url]) continue;
 			seen[url] = true;
 			out.push({ title, url, snippet: "" });
 			if (out.length >= max) break;
+		}
+	};
+	if (out.length === 0) {
+		collect(pairs);
+		if (out.length === 0) {
+			addHeadingPairs();
+			collect(pairs);
+		}
+		// Last structural fallback: a result block that contains both a link and a heading.
+		if (out.length === 0 && doc && typeof doc.querySelectorAll === "function") {
+			let blocks = [];
+			try {
+				blocks = doc.querySelectorAll("div.g, div.MjjYud, div[data-hveid]");
+			} catch {}
+			const blockPairs = [];
+			for (let i = 0; i < blocks.length; i++) {
+				const b = blocks[i];
+				if (!b || typeof b.querySelector !== "function") continue;
+				const a = b.querySelector("a[href]");
+				const h = b.querySelector("h3, [role='heading']");
+				if (a && h) blockPairs.push({ a, heading: h });
+			}
+			collect(blockPairs);
 		}
 	}
 	return out;
@@ -232,6 +254,7 @@ export function extractGoogleResults(doc, limit) {
 
 /** Counts for the log: enough to see in one run why extraction found nothing. */
 export function googleDiagnostics(doc) {
+	const clean = (v) => String(v == null ? "" : v).replace(/\s+/g, " ").trim();
 	const count = (sel) => {
 		try {
 			return doc && typeof doc.querySelectorAll === "function" ? doc.querySelectorAll(sel).length : 0;
@@ -240,11 +263,40 @@ export function googleDiagnostics(doc) {
 		}
 	};
 	const title = doc && typeof doc.title === "string" ? doc.title : "";
+	const samples = [];
+	try {
+		const links = doc.querySelectorAll("a[href]");
+		for (let i = 0; i < links.length && samples.length < 10; i++) {
+			const a = links[i];
+			const href = String(a.getAttribute("href") ?? "");
+			if (!href || href.charAt(0) === "#" || href.indexOf("javascript:") === 0) continue;
+			const head = a.querySelector ? a.querySelector("h3, [role='heading']") : null;
+			samples.push({
+				k: "a",
+				href: href.slice(0, 120),
+				t: clean(a.textContent).slice(0, 60),
+				head: !!head,
+			});
+		}
+		const hs = doc.querySelectorAll("h3, [role='heading']");
+		for (let i = 0; i < hs.length && samples.length < 22; i++) {
+			const h = hs[i];
+			let near = "";
+			let el = h;
+			for (let up = 0; up < 5 && el && !near; up++) {
+				const a = typeof el.querySelector === "function" ? el.querySelector("a[href]") : null;
+				if (a) near = String(a.getAttribute("href") ?? "");
+				el = el.parentElement;
+			}
+			samples.push({ k: "h", t: clean(h.textContent).slice(0, 60), href: near.slice(0, 120) });
+		}
+	} catch {}
 	return {
 		anchors: count("a[href]"),
 		h3: count("h3"),
 		headings: count("[role='heading']"),
 		title: String(title).slice(0, 120),
+		samples,
 	};
 }
 

@@ -208,9 +208,9 @@ class WebViewSearchService {
       if (attempts == 1 || attempts % 4 == 1 || state == 'results' || state == 'captcha' || state == 'consent') {
         _log('poll request=${req.requestId} attempt=$attempts state=$state results=$count diag=${diag ?? '{}'}');
       }
-      if (attempts == 1) {
+      if (attempts == 1 || attempts == 9 || attempts == 17) {
         final rawText = _short(raw);
-        _log('raw request=${req.requestId} ${rawText.length > 500 ? rawText.substring(0, 500) : rawText}');
+        _log('raw request=${req.requestId} attempt=$attempts ${rawText.length > 6000 ? rawText.substring(0, 6000) : rawText}');
       }
       if (state == 'results') {
         _log('results request=${req.requestId} count=$count');
