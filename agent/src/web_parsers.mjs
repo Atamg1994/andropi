@@ -117,6 +117,12 @@ export function extractGoogleResults(doc, limit) {
 	const out = [];
 	const seen = {};
 	const max = Number(limit) > 0 ? Number(limit) : 8;
+	const push = (title, url, snippet) => {
+		if (!title || !url || seen[url] || out.length >= max) return;
+		if (!/^https?:\/\//i.test(url)) return;
+		seen[url] = true;
+		out.push({ title: title.slice(0, 300), url, snippet: clean(snippet).slice(0, 400) });
+	};
 
 	const absolute = (href) => {
 		let url = str(href).trim();
@@ -148,54 +154,9 @@ export function extractGoogleResults(doc, limit) {
 		return false;
 	};
 
-	// Candidates: a link that carries a heading. Google now uses both <h3> and
-	// <div role="heading" aria-level="3">, so match both, but always by meaning
-	// (link + heading), never by its random CSS class names.
-	const pairs = [];
-	const links = doc && typeof doc.querySelectorAll === "function" ? doc.querySelectorAll("a[href]") : [];
-	for (let i = 0; i < links.length; i++) {
-		const a = links[i];
-		if (!a || typeof a.querySelector !== "function") continue;
-		let heading = null;
-		try {
-			heading = a.querySelector("h3, [role='heading']");
-		} catch {}
-		if (heading) pairs.push({ a, heading });
-	}
-	// Fallback when the heading and the link are neighbours instead of nested:
-	// walk a few parents up from each heading and take the first link there.
-	const addHeadingPairs = () => {
-		if (!doc || typeof doc.querySelectorAll !== "function") return;
-		let headings = [];
-		try {
-			headings = doc.querySelectorAll("h3, [role='heading']");
-		} catch {}
-		for (let i = 0; i < headings.length; i++) {
-			const h = headings[i];
-			let a = null;
-			let el = h;
-			for (let up = 0; up < 5 && el && !a; up++) {
-				if (typeof el.querySelector === "function") {
-					try {
-						a = el.querySelector("a[href]");
-					} catch {}
-				}
-				el = el.parentElement;
-			}
-			if (a && pairs.every((p) => p.a !== a)) pairs.push({ a, heading: h });
-		}
-	};
-	if (pairs.length === 0) addHeadingPairs();
+	const googleOwn = (url) => /^https?:\/\/([^/]+\.)?google\.[^/]+\/(search|preferences|setprefs|url|webhp|consent|sorry|service)/i.test(url) || /^https?:\/\/accounts\.google\.com\//i.test(url);
 
-	for (let i = 0; i < pairs.length; i++) {
-		const a = pairs[i].a;
-		const href = a && typeof a.getAttribute === "function" ? str(a.getAttribute("href")) : "";
-		if (!href) continue;
-		if (isAd(a, href)) continue;
-		const url = absolute(href);
-		if (!/^https?:\/\//i.test(url)) continue;
-		const title = clean(pairs[i].heading.textContent);
-		if (!title) continue;
+	const snippetOf = (a, title) => {
 		let box = a;
 		let snippet = "";
 		for (let up = 0; up < 4 && box; up++) {
@@ -207,47 +168,88 @@ export function extractGoogleResults(doc, limit) {
 			box = box.parentElement;
 		}
 		if (snippet.indexOf(title) === 0) snippet = snippet.slice(title.length).trim();
-		if (seen[url]) continue;
-		seen[url] = true;
-		out.push({ title, url, snippet: snippet.slice(0, 400) });
-		if (out.length >= max) break;
-	}
-	const collect = (list) => {
-		for (let i = 0; i < list.length; i++) {
-			const a = list[i].a;
-			const href = a && typeof a.getAttribute === "function" ? str(a.getAttribute("href")) : "";
-			if (!href || isAd(a, href)) continue;
-			const url = absolute(href);
-			if (!/^https?:\/\//i.test(url)) continue;
-			const title = clean(list[i].heading.textContent);
-			if (!title || seen[url]) continue;
-			seen[url] = true;
-			out.push({ title, url, snippet: "" });
-			if (out.length >= max) break;
-		}
+		return snippet;
 	};
-	if (out.length === 0) {
-		collect(pairs);
-		if (out.length === 0) {
-			addHeadingPairs();
-			collect(pairs);
-		}
-		// Last structural fallback: a result block that contains both a link and a heading.
-		if (out.length === 0 && doc && typeof doc.querySelectorAll === "function") {
-			let blocks = [];
+
+	// 1. A link that contains a heading: <a href><h3>Title</h3></a>
+	const links = doc && typeof doc.querySelectorAll === "function" ? doc.querySelectorAll("a[href]") : [];
+	const list = Array.isArray(links) ? links : links && typeof links.length === "number" ? Array.from(links) : [];
+	for (let i = 0; i < list.length; i++) {
+		const a = list[i];
+		if (!a || typeof a.querySelector !== "function") continue;
+		let heading = null;
+		try {
+			heading = a.querySelector("h3, [role='heading']");
+		} catch {}
+		if (!heading) continue;
+		const href = str(a.getAttribute ? a.getAttribute("href") : "");
+		if (!href || isAd(a, href)) continue;
+		const url = absolute(href);
+		const title = clean(heading.textContent);
+		if (!/^https?:\/\//i.test(url)) continue;
+		push(title, url, snippetOf(a, title));
+	}
+	if (out.length > 0) return out;
+
+	// 2. A heading whose link is an ancestor, a descendant of an ancestor, or a nearby sibling.
+	const headings = doc && typeof doc.querySelectorAll === "function" ? doc.querySelectorAll("h3, [role='heading']") : [];
+	const hlist = Array.isArray(headings) ? headings : headings && typeof headings.length === "number" ? Array.from(headings) : [];
+	for (let i = 0; i < hlist.length; i++) {
+		const h = hlist[i];
+		const title = clean(h && h.textContent);
+		if (!title) continue;
+		let a = null;
+		let el = h;
+		for (let up = 0; up < 6 && el && !a; up++) {
 			try {
-				blocks = doc.querySelectorAll("div.g, div.MjjYud, div[data-hveid]");
+				if (el.tagName === "A" && el.getAttribute && el.getAttribute("href")) a = el;
 			} catch {}
-			const blockPairs = [];
-			for (let i = 0; i < blocks.length; i++) {
-				const b = blocks[i];
-				if (!b || typeof b.querySelector !== "function") continue;
-				const a = b.querySelector("a[href]");
-				const h = b.querySelector("h3, [role='heading']");
-				if (a && h) blockPairs.push({ a, heading: h });
+			if (!a && typeof el.querySelector === "function") {
+				try {
+					a = el.querySelector("a[href]");
+				} catch {}
 			}
-			collect(blockPairs);
+			if (!a) {
+				for (const sib of ["previousElementSibling", "nextElementSibling"]) {
+					try {
+						const s = el[sib];
+						if (!s) continue;
+						if (s.tagName === "A" && s.getAttribute("href")) {
+							a = s;
+							break;
+						}
+						if (typeof s.querySelector === "function") {
+							const inner = s.querySelector("a[href]");
+							if (inner) {
+								a = inner;
+								break;
+							}
+						}
+					} catch {}
+				}
+			}
+			el = el.parentElement;
 		}
+		if (!a) continue;
+		const href = str(a.getAttribute ? a.getAttribute("href") : "");
+		if (!href || isAd(a, href)) continue;
+		const url = absolute(href);
+		if (!/^https?:\/\//i.test(url)) continue;
+		push(title, url, snippetOf(a, title));
+	}
+	if (out.length > 0) return out;
+
+	// 3. Last resort: external links (Google's own chrome is relative or on google.com).
+	for (let i = 0; i < list.length; i++) {
+		const a = list[i];
+		if (!a || typeof a.getAttribute !== "function") continue;
+		const href = str(a.getAttribute("href"));
+		if (!href || isAd(a, href)) continue;
+		const url = absolute(href);
+		if (!/^https?:\/\//i.test(url) || googleOwn(url)) continue;
+		const text = clean(a.textContent);
+		if (text.length < 3) continue;
+		push(text, url, snippetOf(a, text));
 	}
 	return out;
 }
@@ -283,13 +285,34 @@ export function googleDiagnostics(doc) {
 			const h = hs[i];
 			let near = "";
 			let el = h;
-			for (let up = 0; up < 5 && el && !near; up++) {
-				const a = typeof el.querySelector === "function" ? el.querySelector("a[href]") : null;
-				if (a) near = String(a.getAttribute("href") ?? "");
+			for (let up = 0; up < 6 && el && !near; up++) {
+				if (el.tagName === "A" && el.getAttribute && el.getAttribute("href")) near = String(el.getAttribute("href"));
+				if (!near && typeof el.querySelector === "function") {
+					const a = el.querySelector("a[href]");
+					if (a) near = String(a.getAttribute("href") ?? "");
+				}
 				el = el.parentElement;
 			}
-			samples.push({ k: "h", t: clean(h.textContent).slice(0, 60), href: near.slice(0, 120) });
+			const item = { k: "h", t: clean(h.textContent).slice(0, 60), href: near.slice(0, 120) };
+			if (i < 3) {
+				try {
+					item.html = String(h.parentElement && h.parentElement.outerHTML ? h.parentElement.outerHTML : h.outerHTML ?? "")
+						.replace(/\s+/g, " ")
+						.slice(0, 900);
+				} catch {}
+			}
+			samples.push(item);
 		}
+		const ext = [];
+		for (let i = 0; i < links.length; i++) {
+			const a = links[i];
+			const href = String(a.getAttribute("href") ?? "");
+			if (!/^https?:\/\//i.test(href)) continue;
+			if (/google\./.test(href)) continue;
+			ext.push({ href: href.slice(0, 120), t: clean(a.textContent).slice(0, 60) });
+			if (ext.length >= 5) break;
+		}
+		if (ext.length) samples.push({ k: "ext", items: ext });
 	} catch {}
 	return {
 		anchors: count("a[href]"),

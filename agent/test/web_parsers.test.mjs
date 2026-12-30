@@ -140,6 +140,62 @@ test("Google: extracts a>h3 results, resolves /url?q= redirects, skips ads, dedu
 	assert.equal(out[1].url, "https://two.example/direct");
 });
 
+test("Google: heading and link as neighbours, and external-link fallback", () => {
+	// Heading in a sibling element next to the link.
+	const link = {
+		tagName: "A",
+		getAttribute: (n) => (n === "href" ? "https://neighbour.example/a" : null),
+		querySelector: () => null,
+		closest: () => null,
+		textContent: "Neighbour",
+		parentElement: null,
+	};
+	const heading = {
+		tagName: "H3",
+		textContent: "Neighbour title",
+		parentElement: { querySelector: () => null, parentElement: null, tagName: "DIV" },
+		querySelector: () => null,
+	};
+	const parent = {
+		querySelector: (sel) => (sel === "a[href]" ? link : null),
+		parentElement: null,
+		textContent: "Neighbour title Neighbour",
+	};
+	heading.parentElement.previousElementSibling = parent;
+	const doc = {
+		title: "t",
+		querySelectorAll: (sel) => (sel === "a[href]" ? [link] : sel.includes("heading") ? [heading] : []),
+	};
+	const out = extractGoogleResults(doc, 5);
+	assert.equal(out.length, 1);
+	assert.equal(out[0].title, "Neighbour title");
+	assert.equal(out[0].url, "https://neighbour.example/a");
+
+	// Only external links without headings: still better than nothing.
+	const anchor = (href, text) => ({
+		tagName: "A",
+		getAttribute: (n) => (n === "href" ? href : null),
+		querySelector: () => null,
+		closest: () => null,
+		textContent: text,
+		parentElement: null,
+	});
+	const plainDoc = {
+		querySelectorAll: (sel) =>
+			sel === "a[href]"
+				? [
+						anchor("/search?q=x", "AI Mode"),
+						anchor("https://accounts.google.com/ServiceLogin", "Sign in"),
+						anchor("https://real.example/result", "Real result"),
+					]
+				: [],
+	};
+	const plain = extractGoogleResults(plainDoc, 5);
+	assert.equal(plain.length, 1);
+	assert.equal(plain[0].url, "https://real.example/result");
+	assert.equal(plain[0].title, "Real result");
+});
+
 test("Google: script embeds the extractor and returns a JSON string", () => {
 	const script = googleExtractScript(7);
 	assert.match(script, /JSON\.stringify/);
