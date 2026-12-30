@@ -86,12 +86,12 @@ async function googleWebView(d: SearchWebViewArgs, q: string, n: number): Promis
 	const state = String(answer.state ?? "");
 	if (state === "captcha" || state === "consent") throw new Error(`Google asked for ${state} (user did not confirm)`);
 	if (answer.error) throw new Error(String(answer.error));
-	const raw = cleanResults(answer.results, n, "Google via WebView", true);
+	const found = cleanResults(answer.results, n, "Google via WebView", true);
 	// Google wraps some results in opaque `/goto?url=CAES...` tokens. They can only be
 	// resolved by the server: the app opens the link in the same WebView and we read
 	// the final location.
 	const results: SearchResult[] = [];
-	for (const r of raw) {
+	for (const r of found) {
 		if (/^https?:\/\//i.test(r.url)) {
 			results.push(r);
 			continue;
