@@ -144,7 +144,7 @@ test("Google mobile: skips ad cards (data-rw aclk, UBFage, data-pcu) and finds r
 	const el = ({ tagName = "DIV", attrs = {}, children = [], text = "", parent = null } = {}) => {
 		const node = {
 			tagName,
-			className: "",
+			className: attrs.class ?? "",
 			textContent: text,
 			parentElement: parent,
 			getAttribute: (n) => (n in attrs ? attrs[n] : null),
@@ -179,7 +179,7 @@ test("Google mobile: skips ad cards (data-rw aclk, UBFage, data-pcu) and finds r
 	resHeading.role = "heading";
 	const result = el({
 		tagName: "A",
-		attrs: { href: "/url?q=https://api.flutter.dev/flutter/material/CheckboxListTile-class.html&sa=U" },
+		attrs: { class: "UBFage", href: "/url?q=https://api.flutter.dev/flutter/material/CheckboxListTile-class.html&sa=U" },
 		children: [el({ children: [resHeading], text: "Dart API: CheckboxListTile class A Material Design checkbox." })],
 	});
 	const doc = {

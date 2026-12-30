@@ -143,10 +143,10 @@ export function extractGoogleResults(doc, limit) {
 		if (/[?&]aclk=|[?&]adurl=|googleadservices|\/aclk\//.test(str(href))) return true;
 		if (a && typeof a.getAttribute === "function") {
 			// Google's ad cards: data-rw holds the /aclk click URL, data-pcu the advertiser page.
+			// (class UBFage is used for real results too, so it is not an ad marker.)
 			const rw = str(a.getAttribute("data-rw"));
-			const cls = str(a.getAttribute("class"));
 			if (/aclk|googleadservices|\/pagead\//.test(rw)) return true;
-			if (a.getAttribute("data-pcu") || a.getAttribute("data-ad") || /\bUBFage\b/.test(cls)) return true;
+			if (a.getAttribute("data-pcu") || a.getAttribute("data-ad")) return true;
 		}
 		if (a && typeof a.closest === "function") {
 			try {
@@ -164,17 +164,24 @@ export function extractGoogleResults(doc, limit) {
 	const googleOwn = (url) => /^https?:\/\/([^/]+\.)?google\.[^/]+\/(search|preferences|setprefs|url|webhp|consent|sorry|service)/i.test(url) || /^https?:\/\/accounts\.google\.com\//i.test(url);
 
 	const snippetOf = (a, title) => {
+		// The snippet sits next to the link (e.g. Google's div.VwiC3b), not inside it:
+		// take the text of the nearest container that has more text than the link itself.
+		const linkText = clean(a.textContent);
 		let box = a;
-		let snippet = "";
+		let containerText = "";
 		for (let up = 0; up < 4 && box; up++) {
 			const text = clean(box.textContent);
-			if (text.length > title.length + 20 || up === 3 || !box.parentElement) {
-				snippet = text;
+			if (text.length > linkText.length + 20 || up === 3 || !box.parentElement) {
+				containerText = text;
 				break;
 			}
 			box = box.parentElement;
 		}
+		let snippet = linkText && containerText.indexOf(linkText) >= 0 ? containerText.replace(linkText, " ").trim() : containerText;
 		if (snippet.indexOf(title) === 0) snippet = snippet.slice(title.length).trim();
+		if (!snippet || snippet === title) {
+			snippet = linkText.indexOf(title) === 0 ? linkText.slice(title.length).trim() : linkText;
+		}
 		return snippet;
 	};
 
