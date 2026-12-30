@@ -88,16 +88,20 @@ async function googleWebView(d: SearchWebViewArgs, q: string, n: number): Promis
 	if (answer.error) throw new Error(String(answer.error));
 	const found = cleanResults(answer.results, n, "Google via WebView", true);
 	// Google wraps some results in opaque `/goto?url=CAES...` tokens. They can only be
-	// resolved by the server: the app opens the link in the same WebView and we read
-	// the final location.
+	// resolved by the server: the app opens the link in the same WebView and reads the
+	// final location. Resolve several at once, with a short budget each, so one slow
+	// destination never turns a search into half a minute.
 	const results: SearchResult[] = [];
+	const toResolve: SearchResult[] = [];
 	for (const r of found) {
-		if (/^https?:\/\//i.test(r.url)) {
-			results.push(r);
-			continue;
+		if (/^https?:\/\//i.test(r.url)) results.push(r);
+		else toResolve.push(r);
+	}
+	if (toResolve.length) {
+		const resolved = await Promise.all(toResolve.map((r) => resolveGoogleRedirect(d, r)));
+		for (const r of resolved) {
+			if (r) results.push(r);
 		}
-		const resolved = await resolveGoogleRedirect(d, r);
-		if (resolved) results.push(resolved);
 	}
 	if (results.length === 0) throw new Error("Google via WebView returned no results");
 	d.log(`webview: results=${results.length}`);
@@ -114,7 +118,7 @@ async function resolveGoogleRedirect(d: SearchWebViewArgs, r: SearchResult): Pro
 			url,
 			query: "",
 			script: googleRedirectResolveScript(),
-			timeoutMs: 25000,
+			timeoutMs: 8000,
 		});
 		const answer = decodeWebViewResult(raw) as any;
 		const final = typeof answer?.url === "string" ? answer.url : "";

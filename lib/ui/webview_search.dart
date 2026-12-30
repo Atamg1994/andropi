@@ -118,7 +118,6 @@ class WebViewSearchService {
       ..setBackgroundColor(Colors.white)
       ..setNavigationDelegate(
         NavigationDelegate(
-          onPageStarted: (url) => _log('page started ${_safeUrl(url)}'),
           onPageFinished: (url) => _log('page finished ${_safeUrl(url)}'),
           onWebResourceError: (err) => _log('resource error ${err.errorCode} ${err.description}'),
         ),
@@ -128,7 +127,10 @@ class WebViewSearchService {
       platform.setAllowFileAccess(false);
       try {
         platform.setOnConsoleMessage((message) {
-          _log('console ${message.level}: ${message.message}');
+          // Only errors: YouTube and Google log dozens of harmless warnings.
+          if (message.level == JavaScriptLogLevel.error) {
+            _log('console error: ${message.message}');
+          }
         });
       } catch (_) {}
     }
@@ -186,17 +188,6 @@ class WebViewSearchService {
         await _reply(req, error: 'AndroPI is in the background: Google via WebView needs the app open');
         return;
       }
-      if (attempts == 1) {
-        // First poll: see what is on the page (URL, title, counts) for the log.
-        try {
-          final where = await controller.runJavaScriptReturningResult(
-            'JSON.stringify({url: location.href, title: document.title, links: document.querySelectorAll("a[href]").length, h3: document.querySelectorAll("h3").length, headings: document.querySelectorAll("[role=heading]").length})',
-          );
-          _log('page request=${req.requestId} ${_short(where)}');
-        } catch (e) {
-          _log('page request=${req.requestId} eval error ${_short(e)}');
-        }
-      }
       Object? raw;
       try {
         raw = await controller.runJavaScriptReturningResult(req.script);
@@ -204,6 +195,7 @@ class WebViewSearchService {
         if (attempts % 10 == 0) _log('poll request=${req.requestId} attempt=$attempts eval error ${_short(e)}');
         continue;
       }
+      if (attempts == 1) _log('page request=${req.requestId} ${_short(raw).substring(0, _short(raw).length > 240 ? 240 : _short(raw).length)}');
       final answer = unwrapWebViewSearchAnswer(raw);
       final pageUrl = answer?['url'] as String? ?? '';
       final resolving = req.url.contains('/goto?') || req.url.contains('/url?');
