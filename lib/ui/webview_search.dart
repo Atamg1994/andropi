@@ -127,7 +127,7 @@ class WebViewSearchService {
       platform.setAllowFileAccess(false);
       try {
         platform.setOnConsoleMessage((message) {
-          _log('console ${message.errorLevel}: ${message.message}');
+          _log('console ${message.level}: ${message.message}');
         });
       } catch (_) {}
     }
