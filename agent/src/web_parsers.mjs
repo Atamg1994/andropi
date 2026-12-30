@@ -34,7 +34,7 @@ export function stripTags(s) {
  * Keeps only plain data: http(s) URLs, short strings, no extra fields.
  * Dedupes by URL and stops at `limit`.
  */
-export function cleanResults(input, limit = 8, source = "Search") {
+export function cleanResults(input, limit = 8, source = "Search", allowRelative = false) {
 	if (!Array.isArray(input)) throw new Error(`${source} returned no result list`);
 	const out = [];
 	const seen = new Set();
@@ -43,7 +43,8 @@ export function cleanResults(input, limit = 8, source = "Search") {
 		const r = raw;
 		if (typeof r.title !== "string" || typeof r.url !== "string") continue;
 		const url = r.url.trim().slice(0, MAX_URL);
-		if (!/^https?:\/\//i.test(url)) continue;
+		const okUrl = /^https?:\/\//i.test(url) || (allowRelative && (/^\/goto\?/.test(url) || /^\/url\?/.test(url)));
+		if (!okUrl) continue;
 		const title = r.title.replace(/\s+/g, " ").trim().slice(0, MAX_TITLE);
 		const snippet =
 			typeof r.snippet === "string" ? r.snippet.replace(/\s+/g, " ").trim().slice(0, MAX_SNIPPET) : "";
@@ -79,7 +80,8 @@ export function decodeWebViewResult(value) {
 
 export function googleSearchUrl(query, lang) {
 	const code = lang || (/[а-яё]/i.test(query) ? "ru" : "en");
-	return `https://www.google.com/search?q=${encodeURIComponent(query)}&hl=${encodeURIComponent(code)}&num=10`;
+	// gbv=1 asks for Google's basic HTML results page (no AI Overview, plain result links).
+	return `https://www.google.com/search?q=${encodeURIComponent(query)}&hl=${encodeURIComponent(code)}&num=10&gbv=1`;
 }
 
 /** Google page state when there are no results yet: captcha, cookie consent or loading. */
@@ -100,6 +102,8 @@ export function googlePageState(doc, href) {
 	const body = doc && doc.body ? String(doc.body.textContent ?? "") : "";
 	// The inline "Before you continue to Google" consent form (EU), without matching normal results.
 	if (/Before you continue to Google|Прежде чем перейти к Google|Перед переходом к Google/i.test(body)) return "consent";
+	// Google's short anti-bot pause: "Verifying your request … Continue".
+	if (/Verifying your request|Проверяем запрос|Проверка запроса|Перевіряємо запит/i.test(body)) return "verifying";
 	return "loading";
 }
 
@@ -117,9 +121,17 @@ export function extractGoogleResults(doc, limit) {
 	const out = [];
 	const seen = {};
 	const max = Number(limit) > 0 ? Number(limit) : 8;
+	// Google wraps some results in server-side tokens (`/goto?url=CAES…`) that cannot
+	// be decoded locally: those links are returned as-is (leading "/") and the app
+	// resolves them by opening the link in its WebView (app: resolveRedirect).
+	const isResolvable = (url) => url.indexOf("/goto?") === 0 || url.indexOf("/url?") === 0;
 	const push = (title, url, snippet) => {
 		if (!title || !url || seen[url] || out.length >= max) return;
-		if (!/^https?:\/\//i.test(url) || googleOwn(url)) return;
+		if (/^https?:\/\//i.test(url)) {
+			if (googleOwn(url)) return;
+		} else if (!isResolvable(url)) {
+			return;
+		}
 		seen[url] = true;
 		out.push({ title: title.slice(0, 300), url, snippet: clean(snippet).slice(0, 400) });
 	};
@@ -127,7 +139,7 @@ export function extractGoogleResults(doc, limit) {
 	const absolute = (href) => {
 		let url = str(href).trim();
 		if (!url) return "";
-		if (url.indexOf("/url?") >= 0) {
+		if (url.indexOf("/url?") === 0 || url.indexOf("/url?") > 0) {
 			const q = url.match(/[?&](?:q|url)=([^&]+)/);
 			if (q) {
 				try {
@@ -202,7 +214,7 @@ export function extractGoogleResults(doc, limit) {
 		if (!href || isAd(a, href)) continue;
 		const url = absolute(href);
 		const title = clean(heading.textContent);
-		if (!/^https?:\/\//i.test(url)) continue;
+		if (!/^https?:\/\//i.test(url) && !isResolvable(url)) continue;
 		push(title, url, snippetOf(a, title));
 	}
 	if (out.length > 0) return out;
@@ -250,7 +262,7 @@ export function extractGoogleResults(doc, limit) {
 		const href = str(a.getAttribute ? a.getAttribute("href") : "");
 		if (!href || isAd(a, href)) continue;
 		const url = absolute(href);
-		if (!/^https?:\/\//i.test(url)) continue;
+		if (!/^https?:\/\//i.test(url) && !isResolvable(url)) continue;
 		push(title, url, snippetOf(a, title));
 	}
 	if (out.length > 0) return out;
@@ -358,7 +370,35 @@ export function googleExtractScript(limit) {
 	const pageState = ${googlePageState.toString()};
 	const results = extract(document, ${max});
 	const state = results.length > 0 ? "results" : pageState(document, location.href);
+	if (state === "verifying") {
+		try {
+			const btn = Array.from(document.querySelectorAll("a,button,input[type=submit]")).find((el) =>
+				/^(Continue|Продолжить|Продовжити)$/i.test((el.textContent || el.value || "").trim()),
+			);
+			if (btn) btn.click();
+		} catch {}
+	}
 	return JSON.stringify({ state, url: location.href, title: document.title, results, diag: diag(document) });
+})()`;
+}
+
+/**
+ * Script for resolving a `/goto?url=...` link: it is done once the page is no
+ * longer a Google redirect (`/goto?` / `/url?`), or once Google shows the
+ * "Verifying your request … Continue" pause (which is clicked, then waited on).
+ */
+export function googleRedirectResolveScript() {
+	return `(() => {
+	let state = /google\\.[a-z.]+\\/(goto|url)\\?/i.test(location.href) ? "loading" : "results";
+	try {
+		if (state === "loading" && /Verifying your request|Проверяем запрос|Проверка запроса|Перевіряємо запит/i.test(document.body && document.body.textContent || "")) {
+			const btn = Array.from(document.querySelectorAll("a,button,input[type=submit]")).find((el) =>
+				/^(Continue|Продолжить|Продовжити)$/i.test((el.textContent || el.value || "").trim()),
+			);
+			if (btn) btn.click();
+		}
+	} catch {}
+	return JSON.stringify({ state, url: location.href, title: document.title, results: [] });
 })()`;
 }
 

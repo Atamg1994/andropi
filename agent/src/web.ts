@@ -18,6 +18,7 @@ import {
 	cleanResults,
 	decodeWebViewResult,
 	googleExtractScript,
+	googleRedirectResolveScript,
 	googleSearchUrl,
 	parseBingResults,
 } from "./web_parsers.mjs";
@@ -85,9 +86,47 @@ async function googleWebView(d: SearchWebViewArgs, q: string, n: number): Promis
 	const state = String(answer.state ?? "");
 	if (state === "captcha" || state === "consent") throw new Error(`Google asked for ${state} (user did not confirm)`);
 	if (answer.error) throw new Error(String(answer.error));
-	const results = cleanResults(answer.results, n, "Google via WebView");
+	const raw = cleanResults(answer.results, n, "Google via WebView", true);
+	// Google wraps some results in opaque `/goto?url=CAES...` tokens. They can only be
+	// resolved by the server: the app opens the link in the same WebView and we read
+	// the final location.
+	const results: SearchResult[] = [];
+	for (const r of raw) {
+		if (/^https?:\/\//i.test(r.url)) {
+			results.push(r);
+			continue;
+		}
+		const resolved = await resolveGoogleRedirect(d, r);
+		if (resolved) results.push(resolved);
+	}
+	if (results.length === 0) throw new Error("Google via WebView returned no results");
 	d.log(`webview: results=${results.length}`);
 	return results;
+}
+
+async function resolveGoogleRedirect(d: SearchWebViewArgs, r: SearchResult): Promise<SearchResult | null> {
+	if (!d.webview) return null;
+	const url = `https://www.google.com${r.url}`;
+	try {
+		// The app opens the link in the same WebView and polls until the page is no
+		// longer a Google /goto (or /url) redirect; the answer carries the final URL.
+		const raw = await d.webview({
+			url,
+			query: "",
+			script: googleRedirectResolveScript(),
+			timeoutMs: 25000,
+		});
+		const answer = decodeWebViewResult(raw) as any;
+		const final = typeof answer?.url === "string" ? answer.url : "";
+		if (/^https?:\/\//i.test(final) && !/google\.[a-z.]+\/(goto|url)\?/i.test(final)) {
+			d.log(`webview: resolved ${final}`);
+			return { ...r, url: final };
+		}
+		d.log(`webview: resolve gave ${final.slice(0, 160)}`);
+	} catch (e) {
+		d.log(`webview: resolve failed: ${String((e as Error)?.message ?? e)}`);
+	}
+	return null;
 }
 
 interface SearchWebViewArgs {

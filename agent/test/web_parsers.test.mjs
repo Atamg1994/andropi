@@ -9,6 +9,7 @@ import {
 	extractGoogleResults,
 	googleExtractScript,
 	googlePageState,
+	googleRedirectResolveScript,
 	googleSearchUrl,
 	parseBingResults,
 } from "../src/web_parsers.mjs";
@@ -279,6 +280,38 @@ test("Google: its own pages (main domain, subdomains, accounts) are never result
 	assert.equal(out[0].url, "https://real.example/page");
 });
 
+test("Google: /goto?url= result links are kept for the app to resolve", () => {
+	const mk = (href, title) => ({
+		tagName: "A",
+		getAttribute: (n) => (n === "href" ? href : null),
+		querySelector: (sel) => (sel.includes("heading") ? { textContent: title } : null),
+		closest: () => null,
+		textContent: title,
+		parentElement: null,
+	});
+	const doc = {
+		querySelectorAll: (sel) =>
+			sel === "a[href]"
+				? [
+						mk("/goto?url=CAES_gUBxCJF14tic9e4LMlwbh-tuO9ZT2KBldfzGSmE9gIdxQD", "First result"),
+						mk("https://real.example/page", "Second result"),
+						mk("/search?q=more", "Google chrome"),
+					]
+				: [],
+	};
+	const out = extractGoogleResults(doc, 8);
+	assert.equal(out.length, 2);
+	assert.equal(out[0].url, "/goto?url=CAES_gUBxCJF14tic9e4LMlwbh-tuO9ZT2KBldfzGSmE9gIdxQD");
+	assert.equal(out[1].url, "https://real.example/page");
+});
+
+test("Google: redirect resolver script checks for /goto and Verifying", () => {
+	const script = googleRedirectResolveScript();
+	assert.match(script, /goto\|url/);
+	assert.match(script, /Verifying your request/);
+	assert.match(script, /JSON\.stringify/);
+});
+
 test("Google: script embeds the extractor and returns a JSON string", () => {
 	const script = googleExtractScript(7);
 	assert.match(script, /JSON\.stringify/);
@@ -290,7 +323,7 @@ test("Google: script embeds the extractor and returns a JSON string", () => {
 test("Google: URL and captcha/consent detection", () => {
 	assert.equal(
 		googleSearchUrl("что такое протокол MCP", ""),
-		"https://www.google.com/search?q=%D1%87%D1%82%D0%BE%20%D1%82%D0%B0%D0%BA%D0%BE%D0%B5%20%D0%BF%D1%80%D0%BE%D1%82%D0%BE%D0%BA%D0%BE%D0%BB%20MCP&hl=ru&num=10",
+		"https://www.google.com/search?q=%D1%87%D1%82%D0%BE%20%D1%82%D0%B0%D0%BA%D0%BE%D0%B5%20%D0%BF%D1%80%D0%BE%D1%82%D0%BE%D0%BA%D0%BE%D0%BB%20MCP&hl=ru&num=10&gbv=1",
 	);
 	assert.match(googleSearchUrl("hello", "en"), /[?&]hl=en/);
 	assert.equal(googlePageState({ body: { textContent: "" } }, "https://www.google.com/sorry/index?continue=x"), "captcha");

@@ -33,6 +33,7 @@ class WebViewSearchService {
   bool _pumping = false;
   Route<void>? _modalRoute;
   BuildContext? _modalContext;
+  String? _lastPageUrl;
 
   void start() {
     _sub ??= agent.client.records.listen(_onRecord);
@@ -154,6 +155,9 @@ class WebViewSearchService {
     final deadline = started.add(Duration(milliseconds: req.timeoutMs));
     final visibleAfter = started.add(const Duration(seconds: 20));
     final backgroundGiveUp = started.add(const Duration(seconds: 5));
+    // While the previous page is still on screen (load not committed yet) its DOM
+    // belongs to the old request, so answers from it are ignored.
+    final staleUrl = _lastPageUrl;
     var attempts = 0;
     var modalShown = false;
     var modalIsHelp = false;
@@ -201,12 +205,29 @@ class WebViewSearchService {
         continue;
       }
       final answer = unwrapWebViewSearchAnswer(raw);
+      final pageUrl = answer?['url'] as String? ?? '';
+      final resolving = req.url.contains('/goto?') || req.url.contains('/url?');
+      // While the previous page is still on screen (the new load has not committed
+      // yet) its DOM belongs to the old request, so answers from it are ignored.
+      if (answer != null && !resolving && staleUrl != null && pageUrl.isNotEmpty && pageUrl == staleUrl) continue;
+      // A redirect resolution is done once the page left Google's own domain
+      // (an external site loads its own DOM); same-origin hops stay pending.
+      if (answer != null && resolving) {
+        final host = Uri.tryParse(pageUrl)?.host ?? '';
+        if (host.isEmpty || host.endsWith('google.com') || host.contains('.google.')) continue;
+      }
+      if (pageUrl.isNotEmpty) _lastPageUrl = pageUrl;
       if (answer == null) {
         if (attempts % 10 == 0) _log('poll request=${req.requestId} attempt=$attempts answer=${_short(raw)}');
         continue;
       }
-      final state = (answer['state'] as String? ?? '').toLowerCase();
+      final state = resolving ? 'results' : (answer['state'] as String? ?? '').toLowerCase();
       final count = (answer['results'] as List?)?.length ?? 0;
+      if (modalShown && _modalClosedByUser) {
+        _log('request=${req.requestId} user closed the Google page');
+        await _reply(req, error: 'User closed the Google page before results appeared');
+        return;
+      }
       final diag = answer['diag'];
       if (attempts == 1 || attempts % 4 == 1 || state == 'results' || state == 'captcha' || state == 'consent') {
         final full = attempts == 1 || attempts == 5 || attempts == 13 || state != 'loading';
@@ -227,6 +248,11 @@ class WebViewSearchService {
         _log('raw request=${req.requestId} attempt=$attempts ${rawText.length > 6000 ? rawText.substring(0, 6000) : rawText}');
       }
       if (state == 'results') {
+        if (resolving) {
+          _log('redirect resolved request=${req.requestId} to $pageUrl');
+          await _reply(req, value: raw is String ? raw : jsonEncode(raw));
+          return;
+        }
         // Google renders results in waves: wait until the count stops growing
         // (two equal polls) or fills the page, so the answer is not half a page.
         if (count == lastCount) {
@@ -240,11 +266,6 @@ class WebViewSearchService {
         final settled = stableCount >= 2 || count >= 10 || waited > const Duration(seconds: 5);
         if (!settled) continue;
         _log('results request=${req.requestId} count=$count attempts=$attempts');
-        if (modalShown && _modalClosedByUser) {
-          _log('request=${req.requestId} user closed the Google page before results were captured');
-          await _reply(req, error: 'User closed the Google page before results appeared');
-          return;
-        }
         await _reply(req, value: raw is String ? raw : jsonEncode(raw));
         return;
       }
