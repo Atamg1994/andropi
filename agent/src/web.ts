@@ -86,49 +86,99 @@ async function googleWebView(d: SearchWebViewArgs, q: string, n: number): Promis
 	if (state === "captcha" || state === "consent") throw new Error(`Google asked for ${state} (user did not confirm)`);
 	if (answer.error) throw new Error(String(answer.error));
 	const found = cleanResults(answer.results, n, "Google via WebView", true);
-	// Google wraps some results in opaque `/goto?url=CAES...` tokens: resolve them in
-	// parallel over HTTP; unresolved ones keep the /goto link (web_fetch follows it).
-	const results: SearchResult[] = await Promise.all(
-		found.map((r) => (/^https?:\/\//i.test(r.url) ? r : resolveGoogleRedirect(d, r))),
-	);
-	const unresolved = results.filter((r) => !/^https?:\/\//i.test(r.url)).length;
+	// Google wraps some results in opaque `/goto?url=CAES...` tokens: resolve them
+	// with limited concurrency (a parallel burst triggers Google's verification
+	// interstitial) sharing one cookie jar; unresolved ones keep the /goto link.
+	const jar = new Map<string, string>();
+	const results: SearchResult[] = new Array(found.length);
+	let cursor = 0;
+	const workers = Array.from({ length: Math.min(2, found.length) }, async () => {
+		while (cursor < found.length) {
+			const i = cursor++;
+			const r = found[i];
+			results[i] = /^https?:\/\//i.test(r.url) ? r : await resolveGoogleRedirect(d, r, jar);
+			await new Promise((resolve) => setTimeout(resolve, 150));
+		}
+	});
+	await Promise.all(workers);
+	const unresolved = results.filter((r) => /google\.[a-z.]+\/(goto|url)\?/i.test(r.url)).length;
+	const gotoCount = found.filter((r) => !/^https?:\/\//i.test(r.url)).length;
 	d.log(
-		`webview: results=${results.length} pass=${answer.pass ?? 0} goto=${unresolved} resolved=${results.length - unresolved} state=${state} url=${String(answer.url ?? "").slice(0, 160)}`,
+		`webview: results=${results.length} pass=${answer.pass ?? 0} goto=${gotoCount} resolved=${results.length - unresolved} unresolved=${unresolved} state=${state} url=${String(answer.url ?? "").slice(0, 160)}`,
 	);
 	return results;
 }
 
 /**
- * Google's `/goto?url=CAES…` links are opaque tokens, but the redirect itself is a
- * plain HTTP 302 with a Location header, so the host follows it over HTTP (fast and
- * parallel). If the redirect cannot be resolved in time, the original link is kept:
- * web_fetch follows it when the page is actually read.
+ * Google's `/goto?url=CAES…` links are opaque tokens. The redirect is normally a
+ * plain HTTP 302 with a Location header, but a burst of requests can make Google
+ * answer with a JS interstitial ("Триває підтвердження запиту", HTTP 200) that
+ * carries the next `/goto` token in `redirectUrl='…'` and redirects after
+ * `delayMillis`. We read that token, keep Google's cookies between hops and retry,
+ * all over HTTP. Unresolved links keep the original /goto URL (web_fetch follows it).
  */
-async function resolveGoogleRedirect(d: SearchWebViewArgs, r: SearchResult): Promise<SearchResult> {
+async function resolveGoogleRedirect(d: SearchWebViewArgs, r: SearchResult, jar?: Map<string, string>): Promise<SearchResult> {
 	const original = `https://www.google.com${r.url}`;
-	const timeout = AbortSignal.timeout(4000);
+	const timeout = AbortSignal.timeout(5000);
 	const signal = d.signal ? AbortSignal.any([d.signal, timeout]) : timeout;
+	const cookies = jar ?? new Map<string, string>();
+	const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 	let url = original;
 	try {
-		for (let hop = 0; hop < 5; hop++) {
-			const res = await fetch(url, { redirect: "manual", headers: { "User-Agent": UA }, signal });
-			const location = res.headers.get("location");
+		for (let hop = 0; hop < 6; hop++) {
+			const cookieHeader = [...cookies].map(([k, v]) => `${k}=${v}`).join("; ");
+			const res = await fetch(url, {
+				redirect: "manual",
+				headers: { "User-Agent": UA, ...(cookieHeader ? { Cookie: cookieHeader } : {}) },
+				signal,
+			});
 			try {
-				await res.body?.cancel();
+				for (const c of res.headers.getSetCookie?.() ?? []) {
+					const pair = c.split(";")[0];
+					const eq = pair.indexOf("=");
+					if (eq > 0) cookies.set(pair.slice(0, eq).trim(), pair.slice(eq + 1).trim());
+				}
 			} catch {}
-			if (!location) {
-				d.log(`redirect hop ${hop}: HTTP ${res.status} without Location`);
-				break;
+			const location = res.headers.get("location");
+			let body = "";
+			if (location) {
+				try {
+					await res.body?.cancel();
+				} catch {}
+			} else {
+				try {
+					body = (await res.text()).slice(0, 20000);
+				} catch {}
 			}
-			let next: string;
-			try {
-				next = new URL(location, url).href;
-			} catch {
+			let next = "";
+			if (location) {
+				try {
+					next = new URL(location, url).href;
+				} catch {}
+			} else if (body) {
+				// A 302/301 body without a Location header still names the target.
+				const hrefMatch = body.match(/<A\s+HREF="([^"]+)"/i);
+				if (hrefMatch && /^https?:\/\//i.test(hrefMatch[1])) {
+					next = hrefMatch[1];
+				} else {
+					// Google's JS interstitial: the next /goto token and the delay.
+					const redirectMatch = body.match(/redirectUrl\s*=\s*'([^']+)'/);
+					if (redirectMatch) {
+						const delay = Number(body.match(/delayMillis\s*=\s*(\d+)/)?.[1] ?? 0);
+						if (delay > 0) await sleep(Math.min(delay, 2000));
+						const token = redirectMatch[1].replace(/\\x3d/g, "=").replace(/\\x26/g, "&");
+						next = new URL(token, "https://www.google.com").href;
+					}
+				}
+			}
+			if (!next) {
+				d.log(`redirect hop ${hop}: HTTP ${res.status} without a target`);
 				break;
 			}
 			if (!/^https?:\/\//i.test(next) || /consent\.google\.|\/sorry\//i.test(next)) break;
 			if (/google\.[a-z.]+\/(goto|url)\?/i.test(next)) {
 				url = next;
+				if (hop > 0) await sleep(150);
 				continue;
 			}
 			d.log(`redirect resolved -> ${next}`);

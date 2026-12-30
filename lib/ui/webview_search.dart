@@ -162,9 +162,9 @@ class WebViewSearchService {
 
   static String _safeUrl(String? url) {
     var text = (url ?? '')
-        .replaceAll(RegExp(r'([?&](?:gsessionid|gs_lcrp|ved|ei|opi|usg)=)[^&\s]*'),
-            r'$1…')
-        .replaceAll(RegExp(r'([?&](?:q|query)=)[^&\s]*'), r'$1…');
+        .replaceAllMapped(RegExp(r'([?&](?:gsessionid|gs_lcrp|ved|ei|opi|usg)=)[^&\s]*'),
+            (m) => '${m[1]}…')
+        .replaceAllMapped(RegExp(r'([?&](?:q|query)=)[^&\s]*'), (m) => '${m[1]}…');
     return text.length > 200 ? text.substring(0, 200) : text;
   }
 
@@ -249,18 +249,18 @@ class WebViewSearchService {
       final count = (answer['results'] as List?)?.length ?? 0;
       final diag = answer['diag'];
       if (attempts == 1 || attempts % 4 == 1 || state == 'results' || state == 'captcha' || state == 'consent') {
-        final full = attempts == 1 || attempts == 5 || state != 'loading';
+        // Full diagnostics (samples and HTML chains) only with
+        // --dart-define=ANDROPI_WEBSEARCH_DEBUG=true: by default log just the counts.
         final shown = diag is Map
-            ? (full
+            ? (_debug
                 ? diag
                 : {
                     if (diag['anchors'] != null) 'anchors': diag['anchors'],
                     if (diag['h3'] != null) 'h3': diag['h3'],
                     if (diag['headings'] != null) 'headings': diag['headings'],
-                    if (diag['title'] != null) 'title': diag['title'],
                   })
             : diag;
-        _log('poll request=${req.requestId} attempt=$attempts state=$state results=$count pass=${answer['pass'] ?? 0} diag=${shown ?? '{}'}');
+        _log('poll request=${req.requestId} attempt=$attempts state=$state results=$count pass=${answer['pass'] ?? 0} title=${_safeUrl(answer['title'] as String?)} diag=${shown ?? '{}'}');
       }
       if (_debug && (attempts == 1 || attempts == 9)) {
         final rawText = _short(raw);
