@@ -140,6 +140,62 @@ test("Google: extracts a>h3 results, resolves /url?q= redirects, skips ads, dedu
 	assert.equal(out[1].url, "https://two.example/direct");
 });
 
+test("Google mobile: skips ad cards (data-rw aclk, UBFage, data-pcu) and finds role=heading results", () => {
+	const el = ({ tagName = "DIV", attrs = {}, children = [], text = "", parent = null } = {}) => {
+		const node = {
+			tagName,
+			className: "",
+			textContent: text,
+			parentElement: parent,
+			getAttribute: (n) => (n in attrs ? attrs[n] : null),
+			querySelector(sel) {
+				for (const c of children) {
+					if (sel.includes("heading") && c.role === "heading") return c;
+					if (sel === "a[href]" && c.tagName === "A" && c.getAttribute("href")) return c;
+					if (sel.includes("h3") && c.tagName === "H3" && !sel.includes("heading")) return c;
+					const inner = c.querySelector(sel);
+					if (inner) return inner;
+				}
+				return null;
+			},
+		};
+		for (const c of children) c.parentElement = node;
+		return node;
+	};
+	// Real Google mobile ad anchor shape (trimmed from the user's page dump).
+	const adHeading = el({ attrs: {}, text: "Почніть продавати на Prom - За 1900 грн/рік. Легкий старт" });
+	adHeading.role = "heading";
+	const ad = el({
+		tagName: "A",
+		attrs: {
+			class: "UBFage",
+			href: "https://prom.ua/ua/sell-on-prom",
+			"data-rw": "https://www.google.com/aclk?sa=L&ai=DChsSEwjS0YK0&adurl=https://prom.ua/",
+			"data-pcu": "https://prom.ua/",
+		},
+		children: [el({ children: [adHeading], text: "ТОВ УАПРОМ Почніть продавати" })],
+	});
+	const resHeading = el({ text: "Dart API: CheckboxListTile class" });
+	resHeading.role = "heading";
+	const result = el({
+		tagName: "A",
+		attrs: { href: "/url?q=https://api.flutter.dev/flutter/material/CheckboxListTile-class.html&sa=U" },
+		children: [el({ children: [resHeading], text: "Dart API: CheckboxListTile class A Material Design checkbox." })],
+	});
+	const doc = {
+		title: "flutter checkboxlisttile example - Google Search",
+		querySelectorAll: (sel) => {
+			if (sel === "a[href]") return [ad, result];
+			if (sel.includes("heading")) return [adHeading, resHeading];
+			return [];
+		},
+	};
+	const out = extractGoogleResults(doc, 5);
+	assert.equal(out.length, 1);
+	assert.equal(out[0].url, "https://api.flutter.dev/flutter/material/CheckboxListTile-class.html");
+	assert.equal(out[0].title, "Dart API: CheckboxListTile class");
+});
+
 test("Google: heading and link as neighbours, and external-link fallback", () => {
 	// Heading in a sibling element next to the link.
 	const link = {

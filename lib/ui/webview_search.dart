@@ -206,7 +206,18 @@ class WebViewSearchService {
       final count = (answer['results'] as List?)?.length ?? 0;
       final diag = answer['diag'];
       if (attempts == 1 || attempts % 4 == 1 || state == 'results' || state == 'captcha' || state == 'consent') {
-        _log('poll request=${req.requestId} attempt=$attempts state=$state results=$count diag=${diag ?? '{}'}');
+        final full = attempts == 1 || attempts == 5 || attempts == 13 || state != 'loading';
+        final shown = diag is Map
+            ? (full
+                ? diag
+                : {
+                    if (diag['anchors'] != null) 'anchors': diag['anchors'],
+                    if (diag['h3'] != null) 'h3': diag['h3'],
+                    if (diag['headings'] != null) 'headings': diag['headings'],
+                    if (diag['title'] != null) 'title': diag['title'],
+                  })
+            : diag;
+        _log('poll request=${req.requestId} attempt=$attempts state=$state results=$count diag=${shown ?? '{}'}');
       }
       if (attempts == 1 || attempts == 9 || attempts == 17) {
         final rawText = _short(raw);

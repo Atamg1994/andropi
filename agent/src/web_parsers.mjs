@@ -119,7 +119,7 @@ export function extractGoogleResults(doc, limit) {
 	const max = Number(limit) > 0 ? Number(limit) : 8;
 	const push = (title, url, snippet) => {
 		if (!title || !url || seen[url] || out.length >= max) return;
-		if (!/^https?:\/\//i.test(url)) return;
+		if (!/^https?:\/\//i.test(url) || googleOwn(url)) return;
 		seen[url] = true;
 		out.push({ title: title.slice(0, 300), url, snippet: clean(snippet).slice(0, 400) });
 	};
@@ -141,11 +141,18 @@ export function extractGoogleResults(doc, limit) {
 
 	const isAd = (a, href) => {
 		if (/[?&]aclk=|[?&]adurl=|googleadservices|\/aclk\//.test(str(href))) return true;
+		if (a && typeof a.getAttribute === "function") {
+			// Google's ad cards: data-rw holds the /aclk click URL, data-pcu the advertiser page.
+			const rw = str(a.getAttribute("data-rw"));
+			const cls = str(a.getAttribute("class"));
+			if (/aclk|googleadservices|\/pagead\//.test(rw)) return true;
+			if (a.getAttribute("data-pcu") || a.getAttribute("data-ad") || /\bUBFage\b/.test(cls)) return true;
+		}
 		if (a && typeof a.closest === "function") {
 			try {
 				if (
 					a.closest(
-						"[data-text-ad], [aria-label='\u0420\u0435\u043a\u043b\u0430\u043c\u0430'], [aria-label='Sponsored'], [aria-label='\u041e\u0431\u044a\u044f\u0432\u043b\u0435\u043d\u0438\u0435'], [aria-label='Ads']",
+						"w-ad-creative-spacer, [data-pcu], [data-rw], [data-ae], [data-text-ad], [aria-label='\u0420\u0435\u043a\u043b\u0430\u043c\u0430'], [aria-label='Sponsored'], [aria-label='\u041e\u0431\u044a\u044f\u0432\u043b\u0435\u043d\u0438\u0435'], [aria-label='Ads']",
 					)
 				)
 					return true;
@@ -296,9 +303,16 @@ export function googleDiagnostics(doc) {
 			const item = { k: "h", t: clean(h.textContent).slice(0, 60), href: near.slice(0, 120) };
 			if (i < 3) {
 				try {
+					const chain = [];
+					let p = h;
+					for (let up = 0; up < 6 && p; up++) {
+						chain.push(`${String(p.tagName ?? "")}.${String(p.className ?? "").slice(0, 40)}`);
+						p = p.parentElement;
+					}
+					item.chain = chain.join(" < ");
 					item.html = String(h.parentElement && h.parentElement.outerHTML ? h.parentElement.outerHTML : h.outerHTML ?? "")
 						.replace(/\s+/g, " ")
-						.slice(0, 900);
+						.slice(0, 1600);
 				} catch {}
 			}
 			samples.push(item);
