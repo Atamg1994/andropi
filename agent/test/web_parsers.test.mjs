@@ -1,0 +1,171 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import {
+	cleanResults,
+	decodeBingUrl,
+	decodeWebViewResult,
+	extractGoogleResults,
+	googleExtractScript,
+	googlePageState,
+	googleSearchUrl,
+	parseBingResults,
+} from "../src/web_parsers.mjs";
+
+const fixture = (name) => readFileSync(join(import.meta.dirname, "fixtures", name), "utf8");
+
+// ---------------------------------------------------------------------------
+// Bing
+
+test("Bing: parses a saved SERP (h2 > a shape)", () => {
+	const results = parseBingResults(fixture("bing-android.html"), 4);
+	assert.equal(results.length, 4);
+	assert.equal(results[0].url, "https://www.android.com/");
+	assert.match(results[0].title, /Android/);
+	assert.ok(results[0].snippet.length > 20);
+	for (const r of results) assert.match(r.url, /^https:\/\//);
+});
+
+test("Bing: parses the other SERP shape (a > h2) and Russian queries", () => {
+	const results = parseBingResults(fixture("bing-ru.html"), 3);
+	assert.equal(results.length, 3);
+	assert.ok(results.every((r) => /^https?:\/\//.test(r.url)));
+	assert.ok(results.some((r) => /[\u0400-\u04ff]/.test(r.title)));
+});
+
+test("Bing: decodes the ck/a redirect and skips non-http links", () => {
+	const target = "https://example.org/a/b?x=1";
+	const b64 = Buffer.from(target, "utf8").toString("base64url");
+	assert.equal(decodeBingUrl(`https://www.bing.com/ck/a?!!&&p=abc&amp;u=a1${b64}&ntb=1`), target);
+	assert.equal(decodeBingUrl("https://plain.example/x"), "https://plain.example/x");
+	const html =
+		'<li class="b_algo"><h2><a href="https://www.bing.com/ck/a?u=a1' +
+		b64 +
+		'">Title</a></h2><div class="b_caption"><p>Snippet text</p></div></li>';
+	const out = parseBingResults(html, 5);
+	assert.equal(out.length, 1);
+	assert.equal(out[0].url, target);
+	assert.equal(out[0].snippet, "Snippet text");
+	assert.deepEqual(parseBingResults("<html>no results</html>", 5), []);
+});
+
+// ---------------------------------------------------------------------------
+// WebView values
+
+test("WebView result may be JSON encoded once or twice", () => {
+	const data = JSON.stringify({ state: "results", results: [{ title: "A", url: "https://a.example", snippet: "" }] });
+	assert.deepEqual(decodeWebViewResult(data).state, "results");
+	const twice = JSON.stringify(data);
+	assert.deepEqual(decodeWebViewResult(twice).state, "results");
+	const thrice = JSON.stringify(twice);
+	assert.deepEqual(decodeWebViewResult(thrice).state, "results");
+	assert.equal(decodeWebViewResult("not json"), "not json");
+	assert.equal(decodeWebViewResult(""), null);
+});
+
+// ---------------------------------------------------------------------------
+// Validation of page data
+
+test("cleanResults keeps only http(s), dedupes, caps lengths and count", () => {
+	const out = cleanResults(
+		[
+			{ title: "  One\n  ", url: "https://one.example/", snippet: "s".repeat(2000), extra: "dropped" },
+			{ title: "Dup", url: "https://one.example/", snippet: "" },
+			{ title: "Js", url: "javascript:alert(1)", snippet: "" },
+			{ title: "File", url: "file:///etc/passwd", snippet: "" },
+			{ title: "Two", url: "https://two.example/", snippet: "ok" },
+			{ title: "Three", url: "https://three.example/", snippet: "ok" },
+		],
+		2,
+	);
+	assert.equal(out.length, 2);
+	assert.equal(out[0].title, "One");
+	assert.equal(out[0].url, "https://one.example/");
+	assert.ok(out[0].snippet.length <= 600);
+	assert.equal(out[1].url, "https://two.example/");
+	assert.deepEqual(Object.keys(out[0]).sort(), ["snippet", "title", "url"]);
+	assert.throws(() => cleanResults([{ title: "x", url: "javascript:1" }]), /no results/);
+	assert.throws(() => cleanResults("nope"), /no result list/);
+});
+
+// ---------------------------------------------------------------------------
+// Google extraction (structure, ads, redirects)
+
+/** A tiny DOM stub: enough for extractGoogleResults (querySelectorAll/getAttribute/textContent/closest). */
+function fakeDom(anchors) {
+	return {
+		querySelectorAll(sel) {
+			assert.equal(sel, "a");
+			return anchors;
+		},
+	};
+}
+
+function anchor({ href, title, text = "", ad = false }) {
+	return {
+		textContent: text + " " + title,
+		getAttribute: (n) => (n === "href" ? href : null),
+		querySelector: (sel) => (sel === "h3" ? { textContent: title } : null),
+		closest: (sel) => {
+			if (ad && sel.includes("data-text-ad")) return { textContent: text + " " + title };
+			if (sel === "div.g, div.MjjYud, div[data-hveid], div") return { textContent: text + " " + title };
+			return null;
+		},
+	};
+}
+
+test("Google: extracts a>h3 results, resolves /url?q= redirects, skips ads, dedupes", () => {
+	const html = [
+		anchor({ href: "/url?q=https://one.example/page&sa=U&ved=1", title: "First", text: "First snippet" }),
+		anchor({ href: "https://www.googleadservices.com/pagead/aclk?x=1", title: "Ad link", ad: true }),
+		anchor({ href: "https://ads.example/", title: "Ad title", ad: true }),
+		anchor({ href: "https://two.example/direct", title: "Second", text: "Second snippet" }),
+		anchor({ href: "https://one.example/page", title: "First again", text: "dup" }),
+		anchor({ href: "/search?q=related", title: "Not a result" }),
+	];
+	const out = extractGoogleResults(fakeDom(html), 5);
+	assert.equal(out.length, 2);
+	assert.equal(out[0].url, "https://one.example/page");
+	assert.equal(out[0].title, "First");
+	assert.match(out[0].snippet, /snippet First/);
+	assert.equal(out[1].url, "https://two.example/direct");
+});
+
+test("Google: script embeds the extractor and returns a JSON string", () => {
+	const script = googleExtractScript(7);
+	assert.match(script, /JSON\.stringify/);
+	assert.match(script, /querySelectorAll/);
+	assert.match(script, /h3/);
+	assert.match(script, /document/);
+});
+
+test("Google: URL and captcha/consent detection", () => {
+	assert.equal(
+		googleSearchUrl("что такое протокол MCP", ""),
+		"https://www.google.com/search?q=%D1%87%D1%82%D0%BE%20%D1%82%D0%B0%D0%BA%D0%BE%D0%B5%20%D0%BF%D1%80%D0%BE%D1%82%D0%BE%D0%BA%D0%BE%D0%BB%20MCP&hl=ru&num=10",
+	);
+	assert.match(googleSearchUrl("hello", "en"), /[?&]hl=en/);
+	assert.equal(googlePageState({ body: { textContent: "" } }, "https://www.google.com/sorry/index?continue=x"), "captcha");
+	assert.equal(googlePageState({ body: { textContent: "" } }, "https://consent.google.com/ml?continue=x"), "consent");
+	assert.equal(
+		googlePageState({ body: { textContent: "Before you continue to Google" } }, "https://www.google.com/search?q=x"),
+		"consent",
+	);
+	assert.equal(googlePageState({ body: { textContent: "Loading…" } }, "https://www.google.com/search?q=x"), "loading");
+	// A normal results page mentioning "not a robot" must not look like a captcha.
+	assert.equal(
+		googlePageState(
+			{ body: { textContent: "CAPTCHA: why I am not a robot — result page" }, querySelector: () => null },
+			"https://www.google.com/search?q=captcha",
+		),
+		"loading",
+	);
+	assert.equal(
+		googlePageState(
+			{ body: { textContent: "" }, querySelector: (sel) => (sel.includes("captcha-form") ? {} : null) },
+			"https://www.google.com/search?q=x",
+		),
+		"captcha",
+	);
+});

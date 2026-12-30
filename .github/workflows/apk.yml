@@ -4,7 +4,7 @@ name: APK
 # Апстрим-файлы не трогает — только новый файл, поэтому merge upstream/main проходит чисто.
 on:
   push:
-    branches: [mod]
+    branches: [mod, mod-websearch]
     paths-ignore: ['**/*.md', 'store/**']
   workflow_dispatch:
 
@@ -60,7 +60,7 @@ jobs:
 
       - name: Agent tests (compaction math)
         working-directory: agent
-        run: node --test test/compaction.test.mjs
+        run: node --test test/compaction.test.mjs test/web_parsers.test.mjs
 
       - name: Flutter deps
         run: flutter pub get

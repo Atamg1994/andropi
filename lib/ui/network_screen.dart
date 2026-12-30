@@ -135,7 +135,7 @@ class _NetworkScreenState extends State<NetworkScreen> {
                     SurfaceCard(
                       child: Row(
                         children: [
-                          const IconTile(icon: SimpleIcons.duckduckgo, color: Color(0xFFDE5833)),
+                          const IconTile(icon: SimpleIcons.google, color: Color(0xFF4285F4)),
                           const SizedBox(width: 12),
                           Expanded(
                             child: Column(
@@ -144,7 +144,7 @@ class _NetworkScreenState extends State<NetworkScreen> {
                                 Text('Built in, no key needed', style: text.titleSmall),
                                 const SizedBox(height: 2),
                                 Text(
-                                  'The agent has web_search and web_fetch tools (DuckDuckGo, then Brave).',
+                                  'The agent has web_search and web_fetch tools. Search order: Google in the in-app WebView, then API keys (Tavily, Brave), then Bing, then DuckDuckGo and Brave HTML.',
                                   style: text.bodySmall,
                                 ),
                               ],
@@ -154,16 +154,7 @@ class _NetworkScreenState extends State<NetworkScreen> {
                       ),
                     ),
                     const SizedBox(height: 12),
-                    Text('Optional API keys give faster, more reliable results:', style: text.bodySmall),
-                    const SizedBox(height: 10),
-                    _KeyField(
-                      icon: SimpleIcons.brave,
-                      color: const Color(0xFFFB542B),
-                      title: 'Brave Search API',
-                      saved: s.hasBraveKey,
-                      onSave: (v) => _save({'braveKey': v}, done: v.isEmpty ? 'Key removed' : 'Brave key saved'),
-                      onLink: () => widget.agent.client.openUrl('https://brave.com/search/api/'),
-                    ),
+                    Text('Optional API keys give faster, more reliable results (used after Google in WebView, Tavily first, then Brave):', style: text.bodySmall),
                     const SizedBox(height: 10),
                     _KeyField(
                       icon: LucideIcons.telescope,
@@ -172,6 +163,15 @@ class _NetworkScreenState extends State<NetworkScreen> {
                       saved: s.hasTavilyKey,
                       onSave: (v) => _save({'tavilyKey': v}, done: v.isEmpty ? 'Key removed' : 'Tavily key saved'),
                       onLink: () => widget.agent.client.openUrl('https://app.tavily.com'),
+                    ),
+                    const SizedBox(height: 10),
+                    _KeyField(
+                      icon: SimpleIcons.brave,
+                      color: const Color(0xFFFB542B),
+                      title: 'Brave Search API',
+                      saved: s.hasBraveKey,
+                      onSave: (v) => _save({'braveKey': v}, done: v.isEmpty ? 'Key removed' : 'Brave key saved'),
+                      onLink: () => widget.agent.client.openUrl('https://brave.com/search/api/'),
                     ),
                   ],
                 ),
