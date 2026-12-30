@@ -161,7 +161,9 @@ export function extractGoogleResults(doc, limit) {
 		return false;
 	};
 
-	const googleOwn = (url) => /^https?:\/\/([^/]+\.)?google\.[^/]+\/(search|preferences|setprefs|url|webhp|consent|sorry|service)/i.test(url) || /^https?:\/\/accounts\.google\.com\//i.test(url);
+	// Google's own pages are never results: any Google-owned host (www.google.com, maps.google.com,
+	// support.google.com, policies.google.com, accounts.google.com, ...), except googleusercontent.
+	const googleOwn = (url) => /^https?:\/\/([^/]+\.)*(google\.[a-z.]+|google\.com|googleusercontent\.com|gstatic\.com)(\/|$)/i.test(url);
 
 	const snippetOf = (a, title) => {
 		// The snippet sits next to the link (e.g. Google's div.VwiC3b), not inside it:

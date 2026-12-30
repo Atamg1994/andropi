@@ -252,6 +252,33 @@ test("Google: heading and link as neighbours, and external-link fallback", () =>
 	assert.equal(plain[0].title, "Real result");
 });
 
+test("Google: its own pages (main domain, subdomains, accounts) are never results", () => {
+	const mk = (href, title) => ({
+		tagName: "A",
+		getAttribute: (n) => (n === "href" ? href : null),
+		querySelector: () => null,
+		closest: () => null,
+		textContent: title,
+		parentElement: null,
+	});
+	const doc = {
+		querySelectorAll: (sel) =>
+			sel === "a[href]"
+				? [
+						mk("https://www.google.com/advanced_search?q=x", "Advanced"),
+						mk("https://maps.google.com/maps?q=x", "Maps"),
+						mk("https://support.google.com/websearch?p=x", "Help"),
+						mk("https://policies.google.com/privacy", "Privacy"),
+						mk("https://accounts.google.com/ServiceLogin", "Sign in"),
+						mk("https://real.example/page", "Real page"),
+					]
+				: [],
+	};
+	const out = extractGoogleResults(doc, 8);
+	assert.equal(out.length, 1);
+	assert.equal(out[0].url, "https://real.example/page");
+});
+
 test("Google: script embeds the extractor and returns a JSON string", () => {
 	const script = googleExtractScript(7);
 	assert.match(script, /JSON\.stringify/);
