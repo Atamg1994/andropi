@@ -125,7 +125,7 @@ class WebViewSearchService {
         NavigationDelegate(
           onNavigationRequest: (nav) {
             // Search pages may only live on Google (including consent and /sorry).
-            if (nav.isForMainFrame && !_isGoogleHost(nav.url)) {
+            if (nav.isMainFrame && !_isGoogleHost(nav.url)) {
               _log('blocked navigation ${_safeUrl(nav.url)}');
               return NavigationDecision.prevent;
             }
