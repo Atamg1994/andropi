@@ -108,7 +108,53 @@ async function googleWebView(d: SearchWebViewArgs, q: string, n: number): Promis
 	return results;
 }
 
+/**
+ * Google's `/goto?url=CAES…` links are opaque tokens, but the redirect itself is a
+ * plain HTTP 302 with a Location header, so the host follows it over HTTP (fast,
+ * parallel). If Google insists on the browser (cookie/consent), the app's WebView
+ * is used as a fallback.
+ */
 async function resolveGoogleRedirect(d: SearchWebViewArgs, r: SearchResult): Promise<SearchResult | null> {
+	let url = `https://www.google.com${r.url}`;
+	for (let hop = 0; hop < 5; hop++) {
+		let res: Response;
+		try {
+			res = await fetch(url, {
+				redirect: "manual",
+				headers: { "User-Agent": UA, Accept: "text/html,application/xhtml+xml" },
+				signal: d.signal,
+			});
+		} catch (e) {
+			if (d.signal?.aborted) throw e;
+			d.log(`redirect fetch failed: ${String((e as Error)?.message ?? e)}`);
+			break;
+		}
+		const location = res.headers.get("location");
+		try {
+			await res.body?.cancel();
+		} catch {}
+		if (!location) {
+			d.log(`redirect hop ${hop}: HTTP ${res.status} without Location`);
+			break;
+		}
+		let next: string;
+		try {
+			next = new URL(location, url).href;
+		} catch {
+			break;
+		}
+		if (!/^https?:\/\//i.test(next)) break;
+		if (/google\.[a-z.]+\/(goto|url)\?/i.test(next)) {
+			url = next;
+			continue;
+		}
+		d.log(`webview: resolved ${next}`);
+		return { ...r, url: next };
+	}
+	return resolveGoogleRedirectInWebView(d, r);
+}
+
+async function resolveGoogleRedirectInWebView(d: SearchWebViewArgs, r: SearchResult): Promise<SearchResult | null> {
 	if (!d.webview) return null;
 	const url = `https://www.google.com${r.url}`;
 	try {
@@ -131,13 +177,6 @@ async function resolveGoogleRedirect(d: SearchWebViewArgs, r: SearchResult): Pro
 		d.log(`webview: resolve failed: ${String((e as Error)?.message ?? e)}`);
 	}
 	return null;
-}
-
-interface SearchWebViewArgs {
-	webview?: WebViewSearch;
-	log: (line: string) => void;
-	lang?: string;
-	timeoutMs: number;
 }
 
 async function tavilySearch(q: string, n: number, key: string, signal?: AbortSignal): Promise<SearchResult[]> {
@@ -297,7 +336,7 @@ function decodeEntitiesLite(s: string) {
 export async function webSearch(q: string, n: number, opts: SearchOptions) {
 	const { keys, webview, signal } = opts;
 	const log = makeLog(opts.log);
-	const d: SearchWebViewArgs = { webview, log, timeoutMs: 600000 };
+	const d: SearchWebViewArgs = { webview, log, timeoutMs: 600000, signal };
 	const attempts: [string, () => Promise<SearchResult[]>][] = [];
 	attempts.push([
 		"google-webview",

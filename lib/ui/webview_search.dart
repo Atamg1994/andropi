@@ -206,7 +206,10 @@ class WebViewSearchService {
       // (an external site loads its own DOM); same-origin hops stay pending.
       if (answer != null && resolving) {
         final host = Uri.tryParse(pageUrl)?.host ?? '';
-        if (host.isEmpty || host.endsWith('google.com') || host.contains('.google.')) continue;
+        if (host.isEmpty || host.endsWith('google.com') || host.contains('.google.')) {
+          if (attempts % 5 == 1) _log('resolve request=${req.requestId} attempt=$attempts page=$pageUrl');
+          continue;
+        }
       }
       if (pageUrl.isNotEmpty) _lastPageUrl = pageUrl;
       if (answer == null) {
