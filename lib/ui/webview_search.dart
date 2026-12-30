@@ -157,6 +157,9 @@ class WebViewSearchService {
     var attempts = 0;
     var modalShown = false;
     var modalIsHelp = false;
+    var lastCount = -1;
+    var stableCount = 0;
+    DateTime? firstResultsAt;
     _modalClosedByUser = false;
 
     while (DateTime.now().isBefore(deadline)) {
@@ -224,7 +227,19 @@ class WebViewSearchService {
         _log('raw request=${req.requestId} attempt=$attempts ${rawText.length > 6000 ? rawText.substring(0, 6000) : rawText}');
       }
       if (state == 'results') {
-        _log('results request=${req.requestId} count=$count');
+        // Google renders results in waves: wait until the count stops growing
+        // (two equal polls) or fills the page, so the answer is not half a page.
+        if (count == lastCount) {
+          stableCount++;
+        } else {
+          lastCount = count;
+          stableCount = 0;
+        }
+        firstResultsAt ??= DateTime.now();
+        final waited = DateTime.now().difference(firstResultsAt);
+        final settled = stableCount >= 2 || count >= 10 || waited > const Duration(seconds: 5);
+        if (!settled) continue;
+        _log('results request=${req.requestId} count=$count attempts=$attempts');
         if (modalShown && _modalClosedByUser) {
           _log('request=${req.requestId} user closed the Google page before results were captured');
           await _reply(req, error: 'User closed the Google page before results appeared');
