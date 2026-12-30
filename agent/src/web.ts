@@ -92,12 +92,12 @@ async function googleWebView(d: SearchWebViewArgs, q: string, n: number): Promis
 	const jar = new Map<string, string>();
 	const results: SearchResult[] = new Array(found.length);
 	let cursor = 0;
-	const workers = Array.from({ length: Math.min(2, found.length) }, async () => {
+	const workers = Array.from({ length: Math.min(4, found.length) }, async () => {
 		while (cursor < found.length) {
 			const i = cursor++;
 			const r = found[i];
 			results[i] = /^https?:\/\//i.test(r.url) ? r : await resolveGoogleRedirect(d, r, jar);
-			await new Promise((resolve) => setTimeout(resolve, 150));
+			await new Promise((resolve) => setTimeout(resolve, 250));
 		}
 	});
 	await Promise.all(workers);
@@ -111,21 +111,22 @@ async function googleWebView(d: SearchWebViewArgs, q: string, n: number): Promis
 
 /**
  * Google's `/goto?url=CAES…` links are opaque tokens. The redirect is normally a
- * plain HTTP 302 with a Location header, but a burst of requests can make Google
- * answer with a JS interstitial ("Триває підтвердження запиту", HTTP 200) that
- * carries the next `/goto` token in `redirectUrl='…'` and redirects after
- * `delayMillis`. We read that token, keep Google's cookies between hops and retry,
- * all over HTTP. Unresolved links keep the original /goto URL (web_fetch follows it).
+ * plain HTTP 302 with a Location header, but frequent requests make Google answer
+ * with a JS page ("Триває підтвердження запиту", HTTP 200). If that page has no
+ * proof-of-work (`challengeString` empty) it carries the next `/goto` token in
+ * `redirectUrl='…'`; with a challenge the token becomes valid again after a few
+ * seconds, so the same URL is retried with Google's cookies. Unresolved links keep
+ * the original /goto URL (web_fetch follows it later).
  */
 async function resolveGoogleRedirect(d: SearchWebViewArgs, r: SearchResult, jar?: Map<string, string>): Promise<SearchResult> {
 	const original = `https://www.google.com${r.url}`;
-	const timeout = AbortSignal.timeout(5000);
+	const timeout = AbortSignal.timeout(12000);
 	const signal = d.signal ? AbortSignal.any([d.signal, timeout]) : timeout;
 	const cookies = jar ?? new Map<string, string>();
 	const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 	let url = original;
 	try {
-		for (let hop = 0; hop < 6; hop++) {
+		for (let attempt = 0; attempt < 12; attempt++) {
 			const cookieHeader = [...cookies].map(([k, v]) => `${k}=${v}`).join("; ");
 			const res = await fetch(url, {
 				redirect: "manual",
@@ -151,34 +152,45 @@ async function resolveGoogleRedirect(d: SearchWebViewArgs, r: SearchResult, jar?
 				} catch {}
 			}
 			let next = "";
+			let retrySame = false;
 			if (location) {
 				try {
 					next = new URL(location, url).href;
 				} catch {}
 			} else if (body) {
-				// A 302/301 body without a Location header still names the target.
+				// A 30x body without a Location header still names the target.
 				const hrefMatch = body.match(/<A\s+HREF="([^"]+)"/i);
-				if (hrefMatch && /^https?:\/\//i.test(hrefMatch[1])) {
+				if (hrefMatch && res.status >= 300 && res.status < 400 && /^https?:\/\//i.test(hrefMatch[1])) {
 					next = hrefMatch[1];
 				} else {
-					// Google's JS interstitial: the next /goto token and the delay.
 					const redirectMatch = body.match(/redirectUrl\s*=\s*'([^']+)'/);
+					const challengeMatch = body.match(/challengeString\s*=\s*'([^']*)'/);
 					if (redirectMatch) {
-						const delay = Number(body.match(/delayMillis\s*=\s*(\d+)/)?.[1] ?? 0);
-						if (delay > 0) await sleep(Math.min(delay, 2000));
-						const token = redirectMatch[1].replace(/\\x3d/g, "=").replace(/\\x26/g, "&");
-						next = new URL(token, "https://www.google.com").href;
+						if (challengeMatch && challengeMatch[1]) {
+							// Proof-of-work interstitial: waiting is the only way past it.
+							retrySame = true;
+						} else {
+							const delay = Number(body.match(/delayMillis\s*=\s*(\d+)/)?.[1] ?? 0);
+							if (delay > 0) await sleep(Math.min(delay, 2000));
+							const token = redirectMatch[1].replace(/\\x3d/g, "=").replace(/\\x26/g, "&");
+							next = new URL(token, "https://www.google.com").href;
+						}
 					}
 				}
 			}
+			if (retrySame) {
+				d.log(`redirect attempt ${attempt}: Google verification page, retrying`);
+				await sleep(1000);
+				continue;
+			}
 			if (!next) {
-				d.log(`redirect hop ${hop}: HTTP ${res.status} without a target`);
+				d.log(`redirect attempt ${attempt}: HTTP ${res.status} without a target`);
 				break;
 			}
 			if (!/^https?:\/\//i.test(next) || /consent\.google\.|\/sorry\//i.test(next)) break;
 			if (/google\.[a-z.]+\/(goto|url)\?/i.test(next)) {
 				url = next;
-				if (hop > 0) await sleep(150);
+				if (attempt > 0) await sleep(150);
 				continue;
 			}
 			d.log(`redirect resolved -> ${next}`);

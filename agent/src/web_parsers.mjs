@@ -187,21 +187,30 @@ export function extractGoogleResults(doc, limit) {
 		// prefer the clampi block of the result, then fall back to the nearest container
 		// that has more text than the link itself.
 		try {
+			// Find the smallest ancestor that holds this result only (not the next result).
+			// Do NOT stop at [data-hveid]: Google's snippet block (data-snf / VwiC3b) can
+			// be a sibling of the [data-hveid] block, inside the same result card.
 			let block = a;
-			for (let i = 0; i < 8 && block.parentElement; i++) {
-				block = block.parentElement;
-				if (block.getAttribute && block.getAttribute("data-hveid")) break;
+			for (let i = 0; i < 10 && block.parentElement; i++) {
+				const parent = block.parentElement;
+				let tooBig = false;
 				try {
-					if (block.querySelectorAll("a h3, a [role='heading']").length > 1) break;
+					tooBig = parent.querySelectorAll("a h3, a [role='heading']").length > 1;
 				} catch {}
+				if (tooBig) break;
+				block = parent;
 			}
 			if (block && typeof block.querySelectorAll === "function") {
 				const cands = block.querySelectorAll("[data-snf], [style*='line-clamp'], .VwiC3b");
 				for (let i = 0; i < cands.length; i++) {
 					const x = cands[i];
 					if (a.contains && a.contains(x)) continue;
+					if (typeof a.compareDocumentPosition === "function" && typeof x.compareDocumentPosition === "function") {
+						// A snippet goes below its title link, not above it.
+						if (!(a.compareDocumentPosition(x) & 4)) continue;
+					}
 					const t = clean(x.textContent);
-					if (t && t !== title) return t;
+					if (t && t !== title && t.indexOf(title) < 0) return t;
 				}
 			}
 		} catch {}
