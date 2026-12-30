@@ -156,8 +156,15 @@ class WebViewSearchService {
     return c;
   }
 
+  // Full raw answers (HTML-free but large) are written only with
+  // --dart-define=ANDROPI_WEBSEARCH_DEBUG=true.
+  static const bool _debug = bool.fromEnvironment('ANDROPI_WEBSEARCH_DEBUG');
+
   static String _safeUrl(String? url) {
-    final text = url ?? '';
+    var text = (url ?? '')
+        .replaceAll(RegExp(r'([?&](?:gsessionid|gs_lcrp|ved|ei|opi|usg)=)[^&\s]*'),
+            r'$1…')
+        .replaceAll(RegExp(r'([?&](?:q|query)=)[^&\s]*'), r'$1…');
     return text.length > 200 ? text.substring(0, 200) : text;
   }
 
@@ -229,7 +236,9 @@ class WebViewSearchService {
         if (attempts % 10 == 0) _log('poll request=${req.requestId} attempt=$attempts eval error ${_short(e)}');
         continue;
       }
-      if (attempts == 1) _log('page request=${req.requestId} ${_short(raw).substring(0, _short(raw).length > 240 ? 240 : _short(raw).length)}');
+      if (_debug && attempts == 1) {
+        _log('page request=${req.requestId} ${_short(raw).substring(0, _short(raw).length > 240 ? 240 : _short(raw).length)}');
+      }
       final answer = unwrapWebViewSearchAnswer(raw);
       if (answer == null) {
         if (attempts % 10 == 0) _log('poll request=${req.requestId} attempt=$attempts answer=${_short(raw)}');
@@ -253,7 +262,7 @@ class WebViewSearchService {
             : diag;
         _log('poll request=${req.requestId} attempt=$attempts state=$state results=$count pass=${answer['pass'] ?? 0} diag=${shown ?? '{}'}');
       }
-      if (attempts == 1 || attempts == 9) {
+      if (_debug && (attempts == 1 || attempts == 9)) {
         final rawText = _short(raw);
         _log('raw request=${req.requestId} attempt=$attempts ${rawText.length > 6000 ? rawText.substring(0, 6000) : rawText}');
       }

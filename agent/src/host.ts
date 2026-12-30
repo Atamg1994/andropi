@@ -170,7 +170,15 @@ const pendingWebView = new Map<
 	}
 >();
 
+/** Strip session tokens that Google puts in URLs before writing them to the log. */
+function logSafe(text: string): string {
+	return text
+		.replace(/([?&](?:gsessionid|gs_lcrp|ved|ei|opi|usg)=)[^&\s]*/gi, "$1…")
+		.replace(/([?&](?:q|query)=)[^&\s]*/gi, "$1…");
+}
+
 function searchLog(line: string) {
+	line = logSafe(line);
 	const text = `${new Date().toISOString()} ${line}`;
 	log("websearch:", line);
 	try {
