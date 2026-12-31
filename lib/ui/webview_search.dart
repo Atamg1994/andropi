@@ -205,6 +205,7 @@ class WebViewSearchService {
     final hardDeadline = started.add(Duration(milliseconds: req.timeoutMs));
     final backgroundGiveUp = started.add(const Duration(seconds: 12));
     _lastMainFrameError = null;
+    var aiWait = 0;
     try {
       // Mark the old document: until the new one replaces it, its DOM belongs to the
       // previous search (a repeated query has the same URL, so URL comparison is not enough).
@@ -307,9 +308,16 @@ class WebViewSearchService {
         final waited = DateTime.now().difference(firstResultsAt);
         final settled = stableCount >= 2 || count >= 10 || waited > const Duration(seconds: 8);
         if (!settled) continue;
+        // Google's AI answer streams in after the links: give it a couple of polls
+        // more before leaving the page.
+        final aiText = (answer['ai'] as String? ?? '').trim();
+        if (aiText.isEmpty && aiWait < 2 && DateTime.now().isBefore(deadline)) {
+          aiWait++;
+          continue;
+        }
         final total = DateTime.now().difference(started).inMilliseconds;
         _log(
-          'results request=${req.requestId} count=$count pass=${answer['pass'] ?? 0} attempts=$attempts '
+          'results request=${req.requestId} count=$count ai=${aiText.length} pass=${answer['pass'] ?? 0} attempts=$attempts '
           'first_results_ms=${DateTime.now().difference(firstResultsAt).inMilliseconds} total_ms=$total url=${_safeUrl(pageUrl)}',
         );
         // Google wraps result links in opaque /goto?url=CAES… tokens that only

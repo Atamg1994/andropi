@@ -6,6 +6,7 @@ import {
 	cleanResults,
 	decodeBingUrl,
 	decodeWebViewResult,
+	extractGoogleAi,
 	extractGoogleResults,
 	googleExtractScript,
 	googlePageState,
@@ -384,4 +385,142 @@ test("Google: URL and captcha/consent detection", () => {
 		),
 		"captcha",
 	);
+});
+
+// ---------------------------------------------------------------------------
+// Google's own AI answer (AI Overview / AI Mode)
+
+/** A tiny HTML -> DOM stub: enough for extractGoogleAi (childNodes, children, style, queries). */
+function domFromHtml(html) {
+	const VOID = new Set(["br", "img", "input", "meta", "link", "hr", "source", "wbr", "area", "col", "embed", "param", "track"]);
+	const root = { tagName: "ROOT", attrs: {}, children: [], childNodes: [], style: {}, nodeType: 1 };
+	const stack = [root];
+	const re = /<!--[\s\S]*?-->|<\/?([a-zA-Z0-9]+)([^>]*)>|([^<]+)/g;
+	let m;
+	while ((m = re.exec(html))) {
+		if (m[0].startsWith("<!--")) {
+			stack[stack.length - 1].childNodes.push({ nodeType: 8, textContent: "" });
+			continue;
+		}
+		if (m[3] !== undefined) {
+			stack[stack.length - 1].childNodes.push({ nodeType: 3, textContent: m[3] });
+			continue;
+		}
+		const raw = m[0];
+		const tag = m[1].toLowerCase();
+		if (raw.startsWith("</")) {
+			for (let i = stack.length - 1; i > 0; i--) {
+				if (stack[i].tagName.toLowerCase() === tag) {
+					stack.length = i;
+					break;
+				}
+			}
+			continue;
+		}
+		if (tag === "script" || tag === "style") {
+			const end = html.indexOf(`</${tag}`, re.lastIndex);
+			if (end >= 0) re.lastIndex = html.indexOf(">", end) + 1;
+			continue;
+		}
+		const attrs = {};
+		let am;
+		const are = /([a-zA-Z-]+)="([^"]*)"/g;
+		while ((am = are.exec(m[2] || ""))) attrs[am[1]] = am[2];
+		const el = { tagName: tag.toUpperCase(), attrs, children: [], childNodes: [], style: {}, nodeType: 1 };
+		if (attrs.style && /display\s*:\s*none/i.test(attrs.style)) el.style.display = "none";
+		stack[stack.length - 1].children.push(el);
+		stack[stack.length - 1].childNodes.push(el);
+		if (!VOID.has(tag) && !raw.endsWith("/>")) stack.push(el);
+	}
+	const finish = (n) => {
+		n.getAttribute = (k) => (k in n.attrs ? n.attrs[k] : null);
+		for (const c of n.children) {
+			c.parentElement = n;
+			finish(c);
+		}
+		const own = n.childNodes
+			.filter((c) => c.nodeType === 3)
+			.map((c) => c.textContent)
+			.join("");
+		n.textContent = own + n.children.map((c) => c.textContent).join("");
+		return n;
+	};
+	root.parentElement = null;
+	finish(root);
+	const all = [];
+	const walk = (n) => {
+		for (const c of n.children) {
+			all.push(c);
+			walk(c);
+		}
+	};
+	walk(root);
+	const match = (el, sel) => {
+		const mm = sel.trim().match(/^([a-z0-9]*)(?:\[([a-zA-Z-]+)="([^"]*)"\])?$/i);
+		if (!mm) return false;
+		if (mm[1] && el.tagName.toLowerCase() !== mm[1].toLowerCase()) return false;
+		if (mm[2] && el.getAttribute(mm[2]) !== mm[3]) return false;
+		return true;
+	};
+	const qsa = (sel) => all.filter((el) => sel.split(",").some((s) => match(el, s)));
+	return { querySelectorAll: qsa, querySelector: (s) => qsa(s)[0] ?? null, title: "" };
+}
+
+// Same shape as Google's AI Mode answer: a body container (jsname=KFl8ub), an inner
+// wrapper with one block per paragraph/heading/list, source chips as buttons inside
+// the text blocks, a "manage favourites" button bar, hidden leftovers, follow-up
+// questions at the end and the corroboration (sources) list as the last block.
+const AI_MODE_HTML = `
+<div jsname="KFl8ub">
+ <div style="display: contents">
+  <div><div><a href="https://github.com/x/y">EasyCLIProxyAPI</a></div> — это бесплатный открытый (MIT) интерфейс для CLIProxyAPI .
+   <span><span><button><span>GitHub</span><span>+2</span></button></span></span>
+  </div>
+  <div style="display:none;"><div>скрытый черновик</div></div>
+  <div><div><button>Управлять избранным</button></div></div>
+  <div class="WYczDe">Основные возможности</div>
+  <ul>
+   <li>Единый локальный прокси: запуск в один клик.<span><button><span>GitHub</span></button></span></li>
+   <li>Пул аккаунтов: балансировка и переключение при лимитах.</li>
+  </ul>
+  <div class="WYczDe"><div>Уточните задачу, чтобы я дал конкретные шаги: Где вы планируете запускать?<button>Локально</button></div></div>
+  <div class="SZ6t8c" data-xid="aim-bottom-corroboration-container"><div>GitHub router-for-me/EasyCLIProxyAPI: A desktop GUI ## Key Features</div></div>
+ </div>
+</div>`;
+
+test("Google AI: takes the AI Mode answer text, bullets included, controls dropped", () => {
+	const ai = extractGoogleAi(domFromHtml(AI_MODE_HTML));
+	assert.match(ai, /^EasyCLIProxyAPI — это бесплатный открытый \(MIT\) интерфейс для CLIProxyAPI\./);
+	assert.match(ai, /Основные возможности/);
+	assert.match(ai, /- Единый локальный прокси: запуск в один клик\./);
+	assert.match(ai, /- Пул аккаунтов: балансировка и переключение при лимитах\./);
+	// Controls, hidden blocks, follow-up questions and the sources list are not the answer.
+	assert.doesNotMatch(ai, /Управлять избранным/);
+	assert.doesNotMatch(ai, /Уточните задачу|Где вы планируете/);
+	assert.doesNotMatch(ai, /Key Features|скрытый черновик/);
+	assert.doesNotMatch(ai, /\+2/);
+});
+
+test("Google AI: falls back to the AI Overview card under its heading", () => {
+	const html = `
+	<div class="card">
+	 <div role="heading" aria-level="2"><span>Обзор от ИИ</span></div>
+	 <div><p>Замыкание — это функция, которая помнит своё окружение.</p><p>Пример: счётчик на основе <code>let</code>.</p></div>
+	</div>`;
+	const ai = extractGoogleAi(domFromHtml(html));
+	assert.match(ai, /Замыкание — это функция, которая помнит своё окружение\./);
+	assert.match(ai, /Пример: счётчик на основе/);
+});
+
+test("Google AI: a page without an AI block returns nothing", () => {
+	assert.equal(extractGoogleAi(domFromHtml("<div><h3><a href='https://example.org'>Результат</a></h3><p>текст</p></div>")), "");
+	// The script carries the extractor, so the WebView picks it up with the results.
+	assert.match(googleExtractScript(8), /extractAi\(document\)/);
+});
+
+test("Google AI: long answers are cut to the limit", () => {
+	const long = `<div jsname="KFl8ub"><div style="display: contents"><div>${"Слово ".repeat(1500)}</div></div></div>`;
+	const ai = extractGoogleAi(domFromHtml(long));
+	assert.ok(ai.length <= 2010, `length ${ai.length}`);
+	assert.match(ai, /…$/);
 });

@@ -314,6 +314,163 @@ export function extractGoogleResults(doc, limit) {
 	return out;
 }
 
+/**
+ * Google's own AI answer: the "AI Overview" block of a result page or the answer of
+ * AI Mode. It is a generated text, not a source, so the caller labels it as such.
+ * Everything is structural: the answer body is the container Google marks with
+ * jsname="KFl8ub" (AI Mode) or the card right under the "AI Overview"/«Обзор от ИИ»
+ * heading; the controls around it (buttons, source chips, follow-up questions, the
+ * corroboration list) are dropped.
+ * Runs in the WebView, so it must be self-contained.
+ */
+export function extractGoogleAi(doc) {
+	const maxChars = 2000;
+	const clean = (v) => String(v == null ? "" : v).replace(/\s+/g, " ").trim();
+	const kids = (el) => (el && el.children ? Array.from(el.children) : []);
+	const nodes = (el) => (el && el.childNodes ? Array.from(el.childNodes) : kids(el));
+	const tagOf = (el) => String((el && el.tagName) || "").toUpperCase();
+	const attr = (el, name) => {
+		try {
+			return el && typeof el.getAttribute === "function" ? el.getAttribute(name) : null;
+		} catch {
+			return null;
+		}
+	};
+	const hidden = (el) => {
+		try {
+			if (el && el.style && el.style.display === "none") return true;
+		} catch {}
+		return false;
+	};
+	// Buttons are Google's controls (source chips, "manage favourites", question chips),
+	// never answer text.
+	const skip = (el) => {
+		const tag = tagOf(el);
+		if (tag === "SCRIPT" || tag === "STYLE" || tag === "BUTTON" || tag === "NOSCRIPT" || tag === "SVG") return true;
+		if (attr(el, "role") === "button") return true;
+		if (attr(el, "data-xid") === "aim-bottom-corroboration-container") return true;
+		return hidden(el);
+	};
+	// Readable text: one line per paragraph, no space left before punctuation
+	// (inline links bring the surrounding spaces of the page).
+	const tidy = (v) =>
+		String(v == null ? "" : v)
+			.replace(/[ \t\u00a0]+/g, " ")
+			.split("\n")
+			.map((l) => l.trim())
+			.filter(Boolean)
+			.join("\n")
+			.replace(/\s+([.,;:!?])/g, "$1")
+			.replace(/\(\s+/g, "(")
+			.replace(/\s+\)/g, ")");
+	// Answer text = the element's own text nodes plus its inline links, in order.
+	// Child nodes (not children) are walked, otherwise the paragraph text that sits
+	// beside an inline <a> is lost.
+	const textOf = (el) => {
+		let out = "";
+		const walk = (node) => {
+			if (!node) return;
+			const type = node.nodeType;
+			if (type === 3 || type === 4) {
+				out += ` ${String(node.textContent == null ? node.nodeValue || "" : node.textContent)}`;
+				return;
+			}
+			if (type === 8 || skip(node)) return;
+			for (const k of nodes(node)) walk(k);
+			if (tagOf(node) === "P") out += "\n";
+		};
+		walk(el);
+		return tidy(out);
+	};
+	const countTag = (el, name) => {
+		let n = 0;
+		const walk = (node) => {
+			if (!node) return;
+			if (tagOf(node) === name) {
+				n++;
+				return;
+			}
+			for (const k of kids(node)) walk(k);
+		};
+		walk(el);
+		return n;
+	};
+	// Lists keep one bullet per <li>, otherwise the items melt into one paragraph.
+	const listOf = (el) => {
+		const out = [];
+		const walk = (node) => {
+			if (!node) return;
+			if (node.nodeType === 3 || node.nodeType === 4) return;
+			if (node.nodeType === 8 || skip(node)) return;
+			if (tagOf(node) === "LI") {
+				const t = textOf(node);
+				if (t) out.push(`- ${t}`);
+				return;
+			}
+			for (const k of nodes(node)) walk(k);
+		};
+		walk(el);
+		return out.join("\n");
+	};
+
+	// 1. Where the answer lives.
+	let root = null;
+	try {
+		root = doc.querySelector('div[jsname="KFl8ub"]');
+	} catch {}
+	if (!root) {
+		const headRe = /^(\u041e\u0431\u0437\u043e\u0440 \u043e\u0442 \u0418\u0418|AI Overview|\u041e\u0433\u043b\u044f\u0434 \u0432\u0456\u0434 \u0428\u0406)$/i;
+		let heads = [];
+		try {
+			heads = Array.from(doc.querySelectorAll('div[role="heading"], h1, h2, h3'));
+		} catch {}
+		for (const el of heads) {
+			const t = clean(el.textContent);
+			if (!t || t.length > 60 || !headRe.test(t)) continue;
+			// The card is the nearest ancestor that holds text besides the heading
+			// (but not the whole page with all its results).
+			let up = el;
+			let body = 0;
+			for (let i = 0; i < 6 && up && up.parentElement; i++) {
+				up = up.parentElement;
+				body = clean(up.textContent).length - t.length;
+				if (body > 80) break;
+			}
+			if (up && body > 20 && body < 20000) root = up;
+			if (root) break;
+		}
+	}
+	if (!root) return "";
+
+	// 2. The answer is a row of blocks inside one wrapper.
+	let blocks = kids(root);
+	if (blocks.length <= 2) {
+		const inner = blocks.find((b) => kids(b).length > 1) || blocks[0];
+		if (inner && kids(inner).length > 0) blocks = kids(inner);
+	}
+	const parts = [];
+	let total = 0;
+	for (const block of blocks) {
+		if (!block || hidden(block)) continue;
+		const items = countTag(block, "LI");
+		const text = items > 0 ? listOf(block) : textOf(block);
+		if (!text) continue;
+		const buttons = countTag(block, "BUTTON");
+		if (buttons > 0 && items === 0) {
+			// A row of controls: either a small button bar (skip it) or the follow-up
+			// questions block that ends the answer (stop there).
+			if (text.length < 60) continue;
+			if (/[:?]$/.test(text)) break;
+		}
+		parts.push(text);
+		total += text.length;
+		if (total >= maxChars) break;
+	}
+	let text = parts.join("\n").trim();
+	if (text.length > maxChars) text = `${text.slice(0, maxChars).replace(/\s+\S*$/, "")}\u2026`;
+	return text;
+}
+
 /** Counts for the log: enough to see in one run why extraction found nothing. */
 export function googleDiagnostics(doc) {
 	const clean = (v) => String(v == null ? "" : v).replace(/\s+/g, " ").trim();
@@ -398,11 +555,13 @@ export function googleExtractScript(limit) {
 	const max = Number(limit) > 0 ? Number(limit) : 8;
 	return `(() => {
 	const extract = ${extractGoogleResults.toString()};
+	const extractAi = ${extractGoogleAi.toString()};
 	const diag = ${googleDiagnostics.toString()};
 	const pageState = ${googlePageState.toString()};
 	const initial = pageState(document, location.href);
 	const blocked = initial === "captcha" || initial === "consent";
 	const results = blocked ? [] : extract(document, ${max});
+	const ai = blocked ? "" : extractAi(document);
 	const state = results.length > 0 ? "results" : initial;
 	if (state === "verifying") {
 		try {
@@ -412,7 +571,7 @@ export function googleExtractScript(limit) {
 			if (btn) btn.click();
 		} catch {}
 	}
-	return JSON.stringify({ state, url: location.href, title: document.title, results, pass: Number(extract.__pass) || 0, diag: diag(document) });
+	return JSON.stringify({ state, url: location.href, title: document.title, results, ai, pass: Number(extract.__pass) || 0, diag: diag(document) });
 })()`;
 }
 
