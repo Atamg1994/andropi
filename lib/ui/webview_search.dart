@@ -36,6 +36,8 @@ class WebViewSearchService {
   String? _lastMainFrameError;
   /// The address the WebView was sent to while resolving a `/goto` link.
   String? _resolveTarget;
+  String? _lastBlockedUrl;
+  Completer<String?>? _resolveCompleter;
   bool _resolving = false;
 
   static bool _isGoogleHost(String url) {
@@ -133,7 +135,9 @@ class WebViewSearchService {
               // /goto token points to. Do not load it, the URL is enough.
               if (_resolving) {
                 _resolveTarget = nav.url;
+                _lastBlockedUrl = nav.url;
                 _log('resolve hit ${_safeUrl(nav.url)}');
+                _completeResolve(nav.url);
                 return NavigationDecision.prevent;
               }
               _log('blocked navigation ${_safeUrl(nav.url)}');
@@ -141,7 +145,21 @@ class WebViewSearchService {
             }
             return NavigationDecision.navigate;
           },
-          onPageFinished: (url) => _log('page finished ${_safeUrl(url)}'),
+          onPageFinished: (url) {
+            _log('page finished ${_safeUrl(url)}');
+            // WebView still fires onPageFinished ~10ms after a prevented
+            // navigation; ignore that trailing event for the previous hit.
+            if (url == _lastBlockedUrl) {
+              _lastBlockedUrl = null;
+              return;
+            }
+            // A redirect WebView did not report through onNavigationRequest
+            // (no interception) ends here as loaded page.
+            if (_resolving && url.startsWith('http') && !_isGoogleHost(url)) {
+              _log('resolve hit (finished) ${_safeUrl(url)}');
+              _completeResolve(url);
+            }
+          },
           onWebResourceError: (err) {
             if (err.isForMainFrame == true) {
               _lastMainFrameError = '${err.errorCode} ${err.description ?? ''}'.trim();
@@ -236,12 +254,12 @@ class WebViewSearchService {
       }
       Object? raw;
       try {
-        final old = await controller.runJavaScriptReturningResult('window.__andropiOld === true');
+        final old = await controller.runJavaScriptReturningResult('window.__andropiOld === true').timeout(const Duration(seconds: 3));
         if ('$old' == 'true') {
           if (attempts % 10 == 0) _log('poll request=${req.requestId} attempt=$attempts old page');
           continue;
         }
-        raw = await controller.runJavaScriptReturningResult(req.script);
+        raw = await controller.runJavaScriptReturningResult(req.script).timeout(const Duration(seconds: 8));
       } catch (e) {
         if (attempts % 10 == 0) _log('poll request=${req.requestId} attempt=$attempts eval error ${_short(e)}');
         continue;
@@ -368,44 +386,58 @@ class WebViewSearchService {
   }
 
   /// Loads one Google redirect token and waits for the foreign address it leads
-  /// to (the navigation is intercepted, the target page itself is not loaded).
+  /// to. No WebView call is awaited for long here: a platform channel answer
+  /// that never comes back (busy page, dialog) must not hang the search.
   Future<String?> _resolveGoto(String path) async {
     final controller = _controller;
     if (controller == null) return null;
     final full = path.startsWith('/') ? 'https://www.google.com$path' : path;
     _resolveTarget = null;
+    final completer = Completer<String?>();
+    _resolveCompleter = completer;
     _resolving = true;
-    final deadline = DateTime.now().add(const Duration(seconds: 6));
+    Timer? ticker;
     var ticks = 0;
     try {
-      await controller.loadRequest(Uri.parse(full));
-      while (DateTime.now().isBefore(deadline)) {
-        await Future<void>.delayed(const Duration(milliseconds: 120));
-        final target = _resolveTarget;
-        if (target != null) return target;
-        // A redirect that WebView did not report through onNavigationRequest
-        // still ends up as the current URL.
-        try {
-          final cur = await controller.currentUrl();
-          if (cur != null && cur.startsWith('http') && !_isGoogleHost(cur)) return cur;
-        } catch (_) {}
-        // Google's "verifying your request" page continues only after its button
-        // is pressed (its script does the proof of work).
-        if (ticks++ % 4 == 0) {
-          try {
-            await controller.runJavaScript(
-              r'''(() => { const b = Array.from(document.querySelectorAll("a,button,input[type=submit]")).find((el) => /^(Continue|Продолжить|Продовжити)$/i.test((el.textContent || el.value || "").trim())); if (b) b.click(); })()''',
-            );
-          } catch (_) {}
-        }
-      }
-      return null;
+      // loadRequest itself is fire-and-forget: only its future is not trusted.
+      unawaited(controller.loadRequest(Uri.parse(full)).then<void>((_) {}, onError: (Object _) {}));
+      ticker = Timer.periodic(const Duration(milliseconds: 500), (_) {
+        if (completer.isCompleted) return;
+        // Google's "verifying your request" page needs its Continue button pressed.
+        if (ticks++ % 2 == 0) unawaited(_pressContinue(controller));
+      });
+      return await completer.future.timeout(
+        const Duration(seconds: 7),
+        onTimeout: () {
+          _log('resolve timeout ${_safeUrl(full)}');
+          return _resolveTarget;
+        },
+      );
     } catch (_) {
       return null;
     } finally {
+      ticker?.cancel();
       _resolving = false;
+      _resolveCompleter = null;
       _resolveTarget = null;
     }
+  }
+
+  void _completeResolve(String url) {
+    final c = _resolveCompleter;
+    if (c != null && !c.isCompleted) c.complete(url);
+  }
+
+  /// Presses the Continue button of Google's anti-bot page; bounded so a busy
+  /// page cannot block the caller.
+  Future<void> _pressContinue(WebViewController controller) async {
+    try {
+      await controller
+          .runJavaScript(
+            r'''(() => { const b = Array.from(document.querySelectorAll("a,button,input[type=submit]")).find((el) => /^(Continue|Продолжить|Продовжити)$/i.test((el.textContent || el.value || "").trim())); if (b) b.click(); })()''',
+          )
+          .timeout(const Duration(milliseconds: 900));
+    } catch (_) {}
   }
 
   void _showModal(_Request req, {required String title, required String message}) {
