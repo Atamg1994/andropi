@@ -120,13 +120,13 @@ async function googleWebView(d: SearchWebViewArgs, q: string, n: number): Promis
  */
 async function resolveGoogleRedirect(d: SearchWebViewArgs, r: SearchResult, jar?: Map<string, string>): Promise<SearchResult> {
 	const original = `https://www.google.com${r.url}`;
-	const timeout = AbortSignal.timeout(12000);
+	const timeout = AbortSignal.timeout(8000);
 	const signal = d.signal ? AbortSignal.any([d.signal, timeout]) : timeout;
 	const cookies = jar ?? new Map<string, string>();
 	const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 	let url = original;
 	try {
-		for (let attempt = 0; attempt < 12; attempt++) {
+		for (let attempt = 0; attempt < 3; attempt++) {
 			const cookieHeader = [...cookies].map(([k, v]) => `${k}=${v}`).join("; ");
 			const res = await fetch(url, {
 				redirect: "manual",

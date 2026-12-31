@@ -34,6 +34,9 @@ class WebViewSearchService {
   Route<void>? _modalRoute;
   BuildContext? _modalContext;
   String? _lastMainFrameError;
+  /// The address the WebView was sent to while resolving a `/goto` link.
+  String? _resolveTarget;
+  bool _resolving = false;
 
   static bool _isGoogleHost(String url) {
     final host = Uri.tryParse(url)?.host ?? '';
@@ -126,6 +129,13 @@ class WebViewSearchService {
           onNavigationRequest: (nav) {
             // Search pages may only live on Google (including consent and /sorry).
             if (nav.isMainFrame && !_isGoogleHost(nav.url)) {
+              // While resolving a result link this is the answer: the page the
+              // /goto token points to. Do not load it, the URL is enough.
+              if (_resolving) {
+                _resolveTarget = nav.url;
+                _log('resolve hit ${_safeUrl(nav.url)}');
+                return NavigationDecision.prevent;
+              }
               _log('blocked navigation ${_safeUrl(nav.url)}');
               return NavigationDecision.prevent;
             }
@@ -284,7 +294,12 @@ class WebViewSearchService {
           'results request=${req.requestId} count=$count pass=${answer['pass'] ?? 0} attempts=$attempts '
           'first_results_ms=${DateTime.now().difference(firstResultsAt).inMilliseconds} total_ms=$total url=${_safeUrl(pageUrl)}',
         );
-        await _reply(req, value: raw is String ? raw : jsonEncode(raw));
+        // Google wraps result links in opaque /goto?url=CAES… tokens that only
+        // redirect from a real browser session: let the same WebView walk them
+        // and keep the addresses it lands on.
+        final resolved = await _resolveGotoLinks(req, answer);
+        final rawText = raw is String ? raw : jsonEncode(raw);
+        await _reply(req, value: resolved.isEmpty ? rawText : jsonEncode(answer));
         return;
       }
       if (state == 'captcha' || state == 'consent') {
@@ -317,6 +332,76 @@ class WebViewSearchService {
 
   bool _modalClosedByUser = false;
   GlobalKey<_WebViewSearchScreenState>? _modalKey;
+
+  /// Walks the `/goto?…` links of an answer through the WebView while the Google
+  /// session is still open, rewriting the answer with the real addresses.
+  /// Returns the map url -> resolved url (empty when nothing resolved).
+  Future<Map<String, String>> _resolveGotoLinks(_Request req, Map<String, dynamic> answer) async {
+    final list = answer['results'];
+    if (list is! List) return const {};
+    final pending = <String>[];
+    for (final item in list) {
+      if (item is! Map) continue;
+      final url = item['url'];
+      if (url is String && url.startsWith('/')) pending.add(url);
+    }
+    if (pending.isEmpty) return const {};
+    final started = DateTime.now();
+    final budget = started.add(const Duration(seconds: 15));
+    final resolved = <String, String>{};
+    for (final path in pending) {
+      if (req.cancelled || DateTime.now().isAfter(budget)) break;
+      final target = await _resolveGoto(path);
+      if (target != null && target.isNotEmpty) resolved[path] = target;
+    }
+    _log(
+      'resolve request=${req.requestId} goto=${pending.length} resolved=${resolved.length} '
+      'ms=${DateTime.now().difference(started).inMilliseconds}',
+    );
+    if (resolved.isNotEmpty) withResolvedResultUrls(answer, resolved);
+    return resolved;
+  }
+
+  /// Loads one Google redirect token and waits for the foreign address it leads
+  /// to (the navigation is intercepted, the target page itself is not loaded).
+  Future<String?> _resolveGoto(String path) async {
+    final controller = _controller;
+    if (controller == null) return null;
+    final full = path.startsWith('/') ? 'https://www.google.com$path' : path;
+    _resolveTarget = null;
+    _resolving = true;
+    final deadline = DateTime.now().add(const Duration(seconds: 6));
+    var ticks = 0;
+    try {
+      await controller.loadRequest(Uri.parse(full));
+      while (DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+        final target = _resolveTarget;
+        if (target != null) return target;
+        // A redirect that WebView did not report through onNavigationRequest
+        // still ends up as the current URL.
+        try {
+          final cur = await controller.currentUrl();
+          if (cur != null && cur.startsWith('http') && !_isGoogleHost(cur)) return cur;
+        } catch (_) {}
+        // Google's "verifying your request" page continues only after its button
+        // is pressed (its script does the proof of work).
+        if (ticks++ % 4 == 0) {
+          try {
+            await controller.runJavaScript(
+              '(() => { const b = Array.from(document.querySelectorAll("a,button,input[type=submit]")).find((el) => /^(Continue|Продолжить|Продовжити)$/i.test((el.textContent || el.value || "").trim())); if (b) b.click(); })()',
+            );
+          } catch (_) {}
+        }
+      }
+      return null;
+    } catch (_) {
+      return null;
+    } finally {
+      _resolving = false;
+      _resolveTarget = null;
+    }
+  }
 
   void _showModal(_Request req, {required String title, required String message}) {
     final ctx = _context();

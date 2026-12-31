@@ -54,4 +54,31 @@ void main() {
     expect(m!['state'], 'captcha');
     expect(m['url'], contains('continue='));
   });
+
+  test('rewrites /goto links with the addresses the WebView reached', () {
+    final answer = <String, dynamic>{
+      'state': 'results',
+      'results': [
+        {'title': 'Goto', 'url': '/goto?url=CAESabc', 'snippet': 'g'},
+        {'title': 'Direct', 'url': 'https://two.example/', 'snippet': 'd'},
+        {'title': 'Still', 'url': '/goto?url=CAESdef', 'snippet': 's'},
+      ],
+    };
+    final out = withResolvedResultUrls(answer, {
+      '/goto?url=CAESabc': 'https://one.example/page',
+    });
+    final list = out['results'] as List;
+    expect((list[0] as Map)['url'], 'https://one.example/page');
+    expect((list[1] as Map)['url'], 'https://two.example/');
+    expect((list[2] as Map)['url'], '/goto?url=CAESdef');
+  });
+
+  test('leaves an answer alone when nothing was resolved', () {
+    final answer = <String, dynamic>{
+      'results': [
+        {'url': '/goto?url=CAESabc'},
+      ],
+    };
+    expect(withResolvedResultUrls(answer, const {}), same(answer));
+  });
 }
