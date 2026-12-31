@@ -384,7 +384,7 @@ class WebViewSearchService {
     final resolved = <String, String>{};
     for (final path in pending) {
       if (req.cancelled || DateTime.now().isAfter(budget)) break;
-      final target = await _resolveGoto(path);
+      final target = await _resolveGoto(path, req.resolveLinkSec);
       if (target != null && target.isNotEmpty) resolved[path] = target;
     }
     _log(
@@ -398,7 +398,7 @@ class WebViewSearchService {
   /// Loads one Google redirect token and waits for the foreign address it leads
   /// to. No WebView call is awaited for long here: a platform channel answer
   /// that never comes back (busy page, dialog) must not hang the search.
-  Future<String?> _resolveGoto(String path) async {
+  Future<String?> _resolveGoto(String path, int linkSec) async {
     final controller = _controller;
     if (controller == null) return null;
     final full = path.startsWith('/') ? 'https://www.google.com$path' : path;
@@ -417,7 +417,7 @@ class WebViewSearchService {
         if (ticks++ % 2 == 0) unawaited(_pressContinue(controller));
       });
       return await completer.future.timeout(
-        Duration(seconds: req.resolveLinkSec),
+        Duration(seconds: linkSec),
         onTimeout: () {
           _log('resolve timeout ${_safeUrl(full)}');
           return _resolveTarget;
