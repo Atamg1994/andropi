@@ -120,13 +120,13 @@ async function googleWebView(d: SearchWebViewArgs, q: string, n: number): Promis
  */
 async function resolveGoogleRedirect(d: SearchWebViewArgs, r: SearchResult, jar?: Map<string, string>): Promise<SearchResult> {
 	const original = `https://www.google.com${r.url}`;
-	const timeout = AbortSignal.timeout(8000);
+	const timeout = AbortSignal.timeout(12000);
 	const signal = d.signal ? AbortSignal.any([d.signal, timeout]) : timeout;
 	const cookies = jar ?? new Map<string, string>();
 	const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 	let url = original;
 	try {
-		for (let attempt = 0; attempt < 3; attempt++) {
+		for (let attempt = 0; attempt < 4; attempt++) {
 			const cookieHeader = [...cookies].map(([k, v]) => `${k}=${v}`).join("; ");
 			const res = await fetch(url, {
 				redirect: "manual",
@@ -353,10 +353,10 @@ export async function webSearch(q: string, n: number, opts: SearchOptions) {
 	const { keys, webview, signal } = opts;
 	const log = makeLog(opts.log);
 	const d: SearchWebViewArgs = { webview, log, timeoutMs: 600000, signal };
-	const attempts: [string, () => Promise<SearchResult[]>][] = [];
+	const attempts: [string, (sig: AbortSignal) => Promise<SearchResult[]>][] = [];
 	attempts.push([
 		"google-webview",
-		async () => {
+		async (_sig) => {
 			const t0 = Date.now();
 			try {
 				const res = await googleWebView(d, q, n);
@@ -371,9 +371,9 @@ export async function webSearch(q: string, n: number, opts: SearchOptions) {
 	if (keys.tavily)
 		attempts.push([
 			"tavily",
-			async () => {
+			async (sig) => {
 				log("tavily: start");
-				const r = await tavilySearch(q, n, keys.tavily!, signal);
+				const r = await tavilySearch(q, n, keys.tavily!, sig);
 				log(`tavily: results=${r.length}`);
 				return r;
 			},
@@ -381,31 +381,35 @@ export async function webSearch(q: string, n: number, opts: SearchOptions) {
 	if (keys.brave)
 		attempts.push([
 			"brave",
-			async () => {
+			async (sig) => {
 				log("brave: start");
-				const r = await braveSearch(q, n, keys.brave!, signal);
+				const r = await braveSearch(q, n, keys.brave!, sig);
 				log(`brave: results=${r.length}`);
 				return r;
 			},
 		]);
 	attempts.push([
 		"bing",
-		async () => {
+		async (sig) => {
 			log("bing: start");
-			const r = await bingSearch(q, n, signal);
+			const r = await bingSearch(q, n, sig);
 			log(`bing: results=${r.length}`);
 			return r;
 		},
 	]);
 	attempts.push(
-		["duckduckgo", () => duckSearch(q, n, signal)],
-		["duckduckgo-lite", () => duckLiteSearch(q, n, signal)],
-		["brave-html", () => braveHtmlSearch(q, n, signal)],
+		["duckduckgo", (sig) => duckSearch(q, n, sig)],
+		["duckduckgo-lite", (sig) => duckLiteSearch(q, n, sig)],
+		["brave-html", (sig) => braveHtmlSearch(q, n, sig)],
 	);
 	const errors: string[] = [];
 	for (const [name, attempt] of attempts) {
+		// Each engine gets its own limit: on a slow mobile network one stalled
+		// request must not eat the whole search.
+		const cap = AbortSignal.timeout(25000);
+		const sig = signal ? AbortSignal.any([signal, cap]) : cap;
 		try {
-			const results = await attempt();
+			const results = await attempt(sig);
 			return { engine: name, results };
 		} catch (e) {
 			if (signal?.aborted) throw e;
@@ -422,10 +426,12 @@ export async function webSearch(q: string, n: number, opts: SearchOptions) {
 
 export async function webFetch(url: string, signal?: AbortSignal) {
 	if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
+	// Mobile networks can be slow: give a page time, but never wait forever.
+	const cap = AbortSignal.timeout(45000);
 	const res = await fetch(url, {
 		headers: { "User-Agent": UA, Accept: "text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.5" },
 		redirect: "follow",
-		signal,
+		signal: signal ? AbortSignal.any([signal, cap]) : cap,
 	});
 	const type = res.headers.get("content-type") ?? "";
 	const raw = await res.text();

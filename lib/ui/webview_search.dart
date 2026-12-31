@@ -201,9 +201,9 @@ class WebViewSearchService {
     final started = DateTime.now();
     // A normal answer (results or not) must come fast so the next engine (Bing) can
     // step in; the long timeout is only for a captcha/consent the user is solving.
-    var deadline = started.add(const Duration(seconds: 25));
+    var deadline = started.add(const Duration(seconds: 40));
     final hardDeadline = started.add(Duration(milliseconds: req.timeoutMs));
-    final backgroundGiveUp = started.add(const Duration(seconds: 5));
+    final backgroundGiveUp = started.add(const Duration(seconds: 12));
     _lastMainFrameError = null;
     try {
       // Mark the old document: until the new one replaces it, its DOM belongs to the
@@ -254,12 +254,12 @@ class WebViewSearchService {
       }
       Object? raw;
       try {
-        final old = await controller.runJavaScriptReturningResult('window.__andropiOld === true').timeout(const Duration(seconds: 3));
+        final old = await controller.runJavaScriptReturningResult('window.__andropiOld === true').timeout(const Duration(seconds: 6));
         if ('$old' == 'true') {
           if (attempts % 10 == 0) _log('poll request=${req.requestId} attempt=$attempts old page');
           continue;
         }
-        raw = await controller.runJavaScriptReturningResult(req.script).timeout(const Duration(seconds: 8));
+        raw = await controller.runJavaScriptReturningResult(req.script).timeout(const Duration(seconds: 12));
       } catch (e) {
         if (attempts % 10 == 0) _log('poll request=${req.requestId} attempt=$attempts eval error ${_short(e)}');
         continue;
@@ -305,7 +305,7 @@ class WebViewSearchService {
         }
         firstResultsAt ??= DateTime.now();
         final waited = DateTime.now().difference(firstResultsAt);
-        final settled = stableCount >= 2 || count >= 10 || waited > const Duration(seconds: 5);
+        final settled = stableCount >= 2 || count >= 10 || waited > const Duration(seconds: 8);
         if (!settled) continue;
         final total = DateTime.now().difference(started).inMilliseconds;
         _log(
@@ -370,7 +370,7 @@ class WebViewSearchService {
     }
     if (pending.isEmpty) return const {};
     final started = DateTime.now();
-    final budget = started.add(const Duration(seconds: 15));
+    final budget = started.add(const Duration(seconds: 30));
     final resolved = <String, String>{};
     for (final path in pending) {
       if (req.cancelled || DateTime.now().isAfter(budget)) break;
@@ -407,7 +407,7 @@ class WebViewSearchService {
         if (ticks++ % 2 == 0) unawaited(_pressContinue(controller));
       });
       return await completer.future.timeout(
-        const Duration(seconds: 7),
+        const Duration(seconds: 12),
         onTimeout: () {
           _log('resolve timeout ${_safeUrl(full)}');
           return _resolveTarget;
@@ -436,7 +436,7 @@ class WebViewSearchService {
           .runJavaScript(
             r'''(() => { const b = Array.from(document.querySelectorAll("a,button,input[type=submit]")).find((el) => /^(Continue|Продолжить|Продовжити)$/i.test((el.textContent || el.value || "").trim())); if (b) b.click(); })()''',
           )
-          .timeout(const Duration(milliseconds: 900));
+          .timeout(const Duration(milliseconds: 1500));
     } catch (_) {}
   }
 
