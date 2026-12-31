@@ -163,19 +163,10 @@ async function resolveGoogleRedirect(d: SearchWebViewArgs, r: SearchResult, jar?
 				if (hrefMatch && res.status >= 300 && res.status < 400 && /^https?:\/\//i.test(hrefMatch[1])) {
 					next = hrefMatch[1];
 				} else {
-					const redirectMatch = body.match(/redirectUrl\s*=\s*'([^']+)'/);
-					const challengeMatch = body.match(/challengeString\s*=\s*'([^']*)'/);
-					if (redirectMatch) {
-						if (challengeMatch && challengeMatch[1]) {
-							// Proof-of-work interstitial: waiting is the only way past it.
-							retrySame = true;
-						} else {
-							const delay = Number(body.match(/delayMillis\s*=\s*(\d+)/)?.[1] ?? 0);
-							if (delay > 0) await sleep(Math.min(delay, 2000));
-							const token = redirectMatch[1].replace(/\\x3d/g, "=").replace(/\\x26/g, "&");
-							next = new URL(token, "https://www.google.com").href;
-						}
-					}
+					// Google's verification page (with or without a proof-of-work challenge):
+					// its redirectUrl is not accepted until the cooldown passes, while the
+					// original URL starts answering with a plain 302 after a few seconds.
+					if (/redirectUrl\s*=\s*'/.test(body)) retrySame = true;
 				}
 			}
 			if (retrySame) {
