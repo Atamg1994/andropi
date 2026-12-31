@@ -389,7 +389,7 @@ class WebViewSearchService {
         if (ticks++ % 4 == 0) {
           try {
             await controller.runJavaScript(
-              '(() => { const b = Array.from(document.querySelectorAll("a,button,input[type=submit]")).find((el) => /^(Continue|Продолжить|Продовжити)$/i.test((el.textContent || el.value || "").trim())); if (b) b.click(); })()',
+              r'''(() => { const b = Array.from(document.querySelectorAll("a,button,input[type=submit]")).find((el) => /^(Continue|Продолжить|Продовжити)$/i.test((el.textContent || el.value || "").trim())); if (b) b.click(); })()''',
             );
           } catch (_) {}
         }
