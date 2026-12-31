@@ -296,8 +296,13 @@ class WebViewSearchService {
         );
         // Google wraps result links in opaque /goto?url=CAES… tokens that only
         // redirect from a real browser session: let the same WebView walk them
-        // and keep the addresses it lands on.
-        final resolved = await _resolveGotoLinks(req, answer);
+        // and keep the addresses it lands on. A failure here must not lose the answer.
+        var resolved = const <String, String>{};
+        try {
+          resolved = await _resolveGotoLinks(req, answer);
+        } catch (e) {
+          _log('resolve failed request=${req.requestId} ${_short(e)}');
+        }
         final rawText = raw is String ? raw : jsonEncode(raw);
         await _reply(req, value: resolved.isEmpty ? rawText : jsonEncode(answer));
         return;
