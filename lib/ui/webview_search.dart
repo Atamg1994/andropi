@@ -201,7 +201,7 @@ class WebViewSearchService {
     final started = DateTime.now();
     // A normal answer (results or not) must come fast so the next engine (Bing) can
     // step in; the long timeout is only for a captcha/consent the user is solving.
-    var deadline = started.add(const Duration(seconds: 40));
+    var deadline = started.add(Duration(seconds: req.searchTimeoutSec));
     final hardDeadline = started.add(Duration(milliseconds: req.timeoutMs));
     final backgroundGiveUp = started.add(const Duration(seconds: 12));
     _lastMainFrameError = null;
@@ -368,6 +368,8 @@ class WebViewSearchService {
   /// session is still open, rewriting the answer with the real addresses.
   /// Returns the map url -> resolved url (empty when nothing resolved).
   Future<Map<String, String>> _resolveGotoLinks(_Request req, Map<String, dynamic> answer) async {
+    // The user can turn link resolution off in the web_search settings.
+    if (!req.resolveLinks) return const {};
     final list = answer['results'];
     if (list is! List) return const {};
     final pending = <String>[];
@@ -378,7 +380,7 @@ class WebViewSearchService {
     }
     if (pending.isEmpty) return const {};
     final started = DateTime.now();
-    final budget = started.add(const Duration(seconds: 30));
+    final budget = started.add(Duration(seconds: req.resolveBudgetSec));
     final resolved = <String, String>{};
     for (final path in pending) {
       if (req.cancelled || DateTime.now().isAfter(budget)) break;
@@ -415,7 +417,7 @@ class WebViewSearchService {
         if (ticks++ % 2 == 0) unawaited(_pressContinue(controller));
       });
       return await completer.future.timeout(
-        const Duration(seconds: 12),
+        Duration(seconds: req.resolveLinkSec),
         onTimeout: () {
           _log('resolve timeout ${_safeUrl(full)}');
           return _resolveTarget;
@@ -515,12 +517,28 @@ class _Request {
     required this.url,
     required this.script,
     required this.timeoutMs,
+    this.resolveLinks = true,
+    this.resolveBudgetSec = 30,
+    this.resolveLinkSec = 12,
+    this.searchTimeoutSec = 40,
   });
 
   final int requestId;
   final String url;
   final String script;
   final int timeoutMs;
+
+  /// Whether Google's `/goto` links should be walked to their real addresses.
+  final bool resolveLinks;
+
+  /// How long the whole resolution may take (seconds).
+  final int resolveBudgetSec;
+
+  /// How long one `/goto` link may take (seconds).
+  final int resolveLinkSec;
+
+  /// How long the page may take to show Google's results (seconds).
+  final int searchTimeoutSec;
   bool cancelled = false;
   bool replied = false;
 
@@ -534,6 +552,10 @@ class _Request {
       url: url,
       script: script,
       timeoutMs: (r['timeoutMs'] as num?)?.toInt() ?? 600000,
+      resolveLinks: r['resolveLinks'] != false,
+      resolveBudgetSec: ((r['resolveBudgetSec'] as num?)?.toInt() ?? 30).clamp(5, 120).toInt(),
+      resolveLinkSec: ((r['resolveLinkSec'] as num?)?.toInt() ?? 12).clamp(3, 60).toInt(),
+      searchTimeoutSec: ((r['searchTimeoutSec'] as num?)?.toInt() ?? 40).clamp(10, 120).toInt(),
     );
   }
 }

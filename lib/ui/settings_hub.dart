@@ -25,6 +25,7 @@ import 'tasks_screen.dart';
 import 'templates_screen.dart';
 import 'theme.dart';
 import 'usage_screen.dart';
+import 'web_search_screen.dart';
 
 /// The settings home: everything the agent can use, grouped.
 class SettingsHub extends StatefulWidget {
@@ -311,8 +312,15 @@ class _SettingsHubState extends State<SettingsHub> {
                     icon: LucideIcons.globe,
                     color: const Color(0xFF06B6D4),
                     title: tr('Web & DNS'),
-                    subtitle: '$dnsLabel · web search for the agent',
+                    subtitle: '$dnsLabel · keys and DNS',
                     onTap: () => _open(NetworkScreen(agent: agent)),
+                  ),
+                  SettingsRow(
+                    icon: LucideIcons.search,
+                    color: const Color(0xFF8B5CF6),
+                    title: 'Веб-поиск',
+                    subtitle: 'Движки, порядок, ссылки /goto',
+                    onTap: () => _open(WebSearchScreen(agent: agent)),
                   ),
                 ],
               ),

@@ -30,6 +30,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Checkpoints } from "./checkpoints.js";
 import { Compaction } from "./compaction.js";
+import { readSearchPlan, saveSearchPlan } from "./websearch_settings.mjs";
 import { Container, type Distro } from "./container.js";
 import { CUSTOM_APIS, CustomModels } from "./custom_models.js";
 import { installDohLookup } from "./dns.js";
@@ -268,7 +269,18 @@ function webViewSearch(request: { url: string; query: string; script: string; ti
 			});
 		}
 		// Give whoever is waiting for user input (captcha/consent) enough time to act.
-		send({ type: "webview_request", requestId, url: request.url, query: request.query, script: request.script, timeoutMs });
+		send({
+			type: "webview_request",
+			requestId,
+			url: request.url,
+			query: request.query,
+			script: request.script,
+			timeoutMs,
+			resolveLinks: request.resolveLinks !== false,
+			resolveBudgetSec: request.resolveBudgetSec,
+			resolveLinkSec: request.resolveLinkSec,
+			searchTimeoutSec: request.searchTimeoutSec,
+		});
 	});
 }
 
@@ -313,7 +325,11 @@ async function buildSession(sessionManager: SessionManager, opts: { interactive:
 		// before extensions get a chance to register their tools, which hides every
 		// extension tool (subagent, ...) from the model. The exact active set is applied
 		// below, once the extensions have loaded.
-		customTools: [...webTools(() => integrations.searchKeys(), webViewSearch, searchLog), services.tool(), ...mcpTools] as any,
+		customTools: [
+			...webTools(() => integrations.searchKeys(), webViewSearch, searchLog, () => readSearchPlan(stateDir)),
+			services.tool(),
+			...mcpTools,
+		] as any,
 	});
 	// App tools + MCP + whatever the extensions registered.
 	const extensionTools = result.session.extensionRunner.getAllRegisteredTools().map((t) => t.definition.name);
@@ -1213,6 +1229,10 @@ async function handle(cmd: Command): Promise<unknown> {
 			startCompaction(instructions).catch(() => {});
 			return null;
 		}
+		case "websearch_get":
+			return readSearchPlan(stateDir);
+		case "websearch_save":
+			return saveSearchPlan(stateDir, cmd);
 		case "compaction_get":
 			return compaction.payload(await modelRuntime.getAvailable(), providerNames());
 		case "compaction_save":

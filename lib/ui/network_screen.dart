@@ -144,7 +144,7 @@ class _NetworkScreenState extends State<NetworkScreen> {
                                 Text('Built in, no key needed', style: text.titleSmall),
                                 const SizedBox(height: 2),
                                 Text(
-                                  'The agent has web_search and web_fetch tools. Search order: Google in the in-app WebView, then API keys (Tavily, Brave), then Bing, then DuckDuckGo and Brave HTML.',
+                                  'The agent has web_search and web_fetch tools. Default order: Google in the in-app WebView, then API keys (Tavily, Brave), then Bing, then DuckDuckGo and Brave HTML. Which engines are used and in what order is set in Settings → Веб-поиск.',
                                   style: text.bodySmall,
                                 ),
                               ],
@@ -154,7 +154,7 @@ class _NetworkScreenState extends State<NetworkScreen> {
                       ),
                     ),
                     const SizedBox(height: 12),
-                    Text('Optional API keys give faster, more reliable results (used after Google in WebView, Tavily first, then Brave):', style: text.bodySmall),
+                    Text('Optional API keys give faster, more reliable results (Tavily first, then Brave):', style: text.bodySmall),
                     const SizedBox(height: 10),
                     _KeyField(
                       icon: LucideIcons.telescope,

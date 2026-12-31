@@ -60,7 +60,7 @@ jobs:
 
       - name: Agent tests (compaction math)
         working-directory: agent
-        run: node --test test/compaction.test.mjs test/web_parsers.test.mjs
+        run: node --test test/compaction.test.mjs test/web_parsers.test.mjs test/websearch_settings.test.mjs
 
       - name: Flutter deps
         run: flutter pub get
