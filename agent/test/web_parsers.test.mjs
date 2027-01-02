@@ -358,11 +358,15 @@ test("Google: script embeds the extractor and returns a JSON string", () => {
 });
 
 test("Google: URL and captcha/consent detection", () => {
+	// With the AI answer on (default) it is the full results page, no gbv=1.
 	assert.equal(
 		googleSearchUrl("что такое протокол MCP", ""),
-		"https://www.google.com/search?q=%D1%87%D1%82%D0%BE%20%D1%82%D0%B0%D0%BA%D0%BE%D0%B5%20%D0%BF%D1%80%D0%BE%D1%82%D0%BE%D0%BA%D0%BE%D0%BB%20MCP&hl=ru&num=10&gbv=1",
+		"https://www.google.com/search?q=%D1%87%D1%82%D0%BE%20%D1%82%D0%B0%D0%BA%D0%BE%D0%B5%20%D0%BF%D1%80%D0%BE%D1%82%D0%BE%D0%BA%D0%BE%D0%BB%20MCP&hl=ru&num=10",
 	);
+	assert.doesNotMatch(googleSearchUrl("hello", "en"), /gbv=/);
 	assert.match(googleSearchUrl("hello", "en"), /[?&]hl=en/);
+	// With the AI answer off it is Google's basic HTML page.
+	assert.equal(googleSearchUrl("hello", "en", false), "https://www.google.com/search?q=hello&hl=en&num=10&gbv=1");
 	assert.equal(googlePageState({ body: { textContent: "" } }, "https://www.google.com/sorry/index?continue=x"), "captcha");
 	assert.equal(googlePageState({ body: { textContent: "" } }, "https://consent.google.com/ml?continue=x"), "consent");
 	assert.equal(

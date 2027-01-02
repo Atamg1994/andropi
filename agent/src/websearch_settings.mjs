@@ -27,11 +27,17 @@ export const TIMEOUT_LIMITS = {
 	fetchTimeoutSec: { def: 45, min: 10, max: 240 },
 };
 
-/** @returns {{ enabled: Record<string, boolean>, order: string[], resolveLinks: boolean, resolveBudgetSec: number }} */
+/** @returns {{ enabled: Record<string, boolean>, order: string[], aiAnswer: boolean, resolveLinks: boolean, resolveBudgetSec: number }} */
 export function defaultSearchPlan() {
 	const enabled = {};
 	for (const id of SEARCH_ENGINES) enabled[id] = true;
-	const plan = { enabled, order: [...SEARCH_ENGINES], resolveLinks: true, resolveBudgetSec: DEFAULT_RESOLVE_BUDGET_SEC };
+	const plan = {
+		enabled,
+		order: [...SEARCH_ENGINES],
+		aiAnswer: true,
+		resolveLinks: true,
+		resolveBudgetSec: DEFAULT_RESOLVE_BUDGET_SEC,
+	};
 	for (const [key, lim] of Object.entries(TIMEOUT_LIMITS)) plan[key] = lim.def;
 	return plan;
 }
@@ -57,6 +63,7 @@ export function normalizeSearchPlan(input) {
 		for (const id of SEARCH_ENGINES) if (!order.includes(id)) order.push(id);
 		plan.order = order;
 	}
+	if (typeof raw.aiAnswer === "boolean") plan.aiAnswer = raw.aiAnswer;
 	if (typeof raw.resolveLinks === "boolean") plan.resolveLinks = raw.resolveLinks;
 	const sec = Number(raw.resolveBudgetSec);
 	if (Number.isFinite(sec) && sec > 0) {

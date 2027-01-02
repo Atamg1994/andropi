@@ -78,10 +78,12 @@ export function decodeWebViewResult(value) {
 // ---------------------------------------------------------------------------
 // Google (run inside the WebView DOM by googleExtractScript)
 
-export function googleSearchUrl(query, lang) {
+export function googleSearchUrl(query, lang, ai = true) {
 	const code = lang || (/[а-яё]/i.test(query) ? "ru" : "en");
-	// gbv=1 asks for Google's basic HTML results page (no AI Overview, plain result links).
-	return `https://www.google.com/search?q=${encodeURIComponent(query)}&hl=${encodeURIComponent(code)}&num=10&gbv=1`;
+	// The full results page has Google's AI Overview; gbv=1 is Google's basic
+	// HTML page: lighter and faster, but with no AI answer at all.
+	const gbv = ai === false ? "&gbv=1" : "";
+	return `https://www.google.com/search?q=${encodeURIComponent(query)}&hl=${encodeURIComponent(code)}&num=10${gbv}`;
 }
 
 /** Google page state when there are no results yet: captcha, cookie consent or loading. */

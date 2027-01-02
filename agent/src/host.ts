@@ -280,6 +280,7 @@ function webViewSearch(request: { url: string; query: string; script: string; ti
 			resolveBudgetSec: request.resolveBudgetSec,
 			resolveLinkSec: request.resolveLinkSec,
 			searchTimeoutSec: request.searchTimeoutSec,
+			aiAnswer: request.aiAnswer !== false,
 		});
 	});
 }

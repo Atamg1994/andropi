@@ -206,6 +206,7 @@ class WebViewSearchService {
     final backgroundGiveUp = started.add(const Duration(seconds: 12));
     _lastMainFrameError = null;
     var aiWait = 0;
+    var lastAi = '';
     try {
       // Mark the old document: until the new one replaces it, its DOM belongs to the
       // previous search (a repeated query has the same URL, so URL comparison is not enough).
@@ -308,12 +309,19 @@ class WebViewSearchService {
         final waited = DateTime.now().difference(firstResultsAt);
         final settled = stableCount >= 2 || count >= 10 || waited > const Duration(seconds: 8);
         if (!settled) continue;
-        // Google's AI answer streams in after the links: give it a couple of polls
-        // more before leaving the page.
-        final aiText = (answer['ai'] as String? ?? '').trim();
-        if (aiText.isEmpty && aiWait < 2 && DateTime.now().isBefore(deadline)) {
-          aiWait++;
-          continue;
+        // Google's AI answer streams in after the links: give it a few polls more
+        // before leaving the page, and let it finish streaming.
+        final aiText = req.aiAnswer ? (answer['ai'] as String? ?? '').trim() : '';
+        if (req.aiAnswer && DateTime.now().isBefore(deadline)) {
+          if (aiText.isEmpty && aiWait < 10) {
+            aiWait++;
+            continue;
+          }
+          if (aiText.isNotEmpty && aiText != lastAi && aiWait < 20) {
+            lastAi = aiText;
+            aiWait++;
+            continue;
+          }
         }
         final total = DateTime.now().difference(started).inMilliseconds;
         _log(
@@ -521,6 +529,7 @@ class _Request {
     this.resolveBudgetSec = 30,
     this.resolveLinkSec = 12,
     this.searchTimeoutSec = 40,
+    this.aiAnswer = true,
   });
 
   final int requestId;
@@ -539,6 +548,9 @@ class _Request {
 
   /// How long the page may take to show Google's results (seconds).
   final int searchTimeoutSec;
+
+  /// Whether Google's AI answer is expected on the page (full page, no gbv=1).
+  final bool aiAnswer;
   bool cancelled = false;
   bool replied = false;
 
@@ -556,6 +568,7 @@ class _Request {
       resolveBudgetSec: ((r['resolveBudgetSec'] as num?)?.toInt() ?? 30).clamp(5, 120).toInt(),
       resolveLinkSec: ((r['resolveLinkSec'] as num?)?.toInt() ?? 12).clamp(3, 60).toInt(),
       searchTimeoutSec: ((r['searchTimeoutSec'] as num?)?.toInt() ?? 40).clamp(10, 120).toInt(),
+      aiAnswer: r['aiAnswer'] != false,
     );
   }
 }

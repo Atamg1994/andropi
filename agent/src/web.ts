@@ -52,7 +52,8 @@ export type WebViewSearch = (request: {
 	resolveLinks?: boolean;
 	resolveBudgetSec?: number;
 	resolveLinkSec?: number;
-	searchTimeoutSec?: number
+	searchTimeoutSec?: number;
+	aiAnswer?: boolean
 }) => Promise<string>;
 
 export interface SearchOptions {
@@ -83,7 +84,8 @@ async function googleWebView(
 	plan?: ReturnType<typeof defaultSearchPlan>,
 ): Promise<{ results: SearchResult[]; ai: string }> {
 	if (!d.webview) throw new Error("WebView bridge not available");
-	const url = googleSearchUrl(q, d.lang);
+	const wantAi = plan ? plan.aiAnswer !== false : true;
+	const url = googleSearchUrl(q, d.lang, wantAi);
 	d.log(`webview: start url=${url}`);
 	const raw = await d.webview({
 		url,
@@ -94,6 +96,7 @@ async function googleWebView(
 		resolveBudgetSec: plan ? plan.resolveBudgetSec : undefined,
 		resolveLinkSec: plan ? (plan as any).resolveLinkSec : undefined,
 		searchTimeoutSec: plan ? (plan as any).searchTimeoutSec : undefined,
+		aiAnswer: wantAi,
 	});
 	const parsed = decodeWebViewResult(raw);
 	if (!parsed || typeof parsed !== "object") throw new Error("Google via WebView returned an unexpected answer");
@@ -123,7 +126,7 @@ async function googleWebView(
 		`webview: results=${results.length} pass=${answer.pass ?? 0} goto=${gotoCount} resolved=${results.length - unresolved} unresolved=${unresolved} state=${state} url=${String(answer.url ?? "").slice(0, 160)}`,
 	);
 	// Google's own AI answer (AI Overview / AI Mode), when the page has one.
-	const ai = typeof answer.ai === "string" ? answer.ai.trim() : "";
+	const ai = wantAi && typeof answer.ai === "string" ? answer.ai.trim() : "";
 	if (ai) d.log(`webview: ai chars=${ai.length}`);
 	return { results, ai };
 }

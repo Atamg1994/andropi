@@ -207,6 +207,7 @@ class _WebSearchScreenState extends State<WebSearchScreen> {
         bool hasKey(String? k) => k == 'tavily' ? hasTavily : k == 'brave' ? hasBrave : true;
         final googleOn = _enabled('google-webview');
         final anyKey = hasTavily || hasBrave;
+        final aiAnswer = plan?['aiAnswer'] != false;
         final resolveLinks = plan?['resolveLinks'] != false;
         final budget = ((plan?['resolveBudgetSec'] as num?)?.toInt() ?? 30).clamp(5, 90).toInt();
         return Scaffold(
@@ -276,9 +277,21 @@ class _WebSearchScreenState extends State<WebSearchScreen> {
                           icon: const Icon(LucideIcons.keyRound, size: 16),
                           label: Text(anyKey ? 'Ключи Tavily и Brave — в Web & DNS' : 'Вписать ключи Tavily и Brave (Web & DNS)'),
                         ),
-                        const SectionLabel('Ссылки результатов'),
+                        const SectionLabel('Ответ ИИ и ссылки'),
                         SettingsGroup(
                           children: [
+                            SettingsRow(
+                              icon: LucideIcons.sparkles,
+                              color: const Color(0xFF4285F4),
+                              title: 'Ответ ИИ Google',
+                              subtitle: aiAnswer
+                                  ? 'Брать AI Overview / Ответ в режиме ИИ с полной страницы Google и печатать перед ссылками (иначе лёгкая версия без ИИ).'
+                                  : 'Выключено: Google отдаёт лёгкую basic HTML-страницу (gbv=1) без ИИ-ответа — быстрее.',
+                              trailing: Switch(
+                                value: aiAnswer,
+                                onChanged: (v) => _save({'aiAnswer': v}),
+                              ),
+                            ),
                             SettingsRow(
                               icon: LucideIcons.link,
                               color: p.accent,
