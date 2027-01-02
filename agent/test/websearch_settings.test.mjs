@@ -19,7 +19,7 @@ test("web search plan: defaults keep the built-in order, everything on", () => {
 	assert.deepEqual(plan.order, SEARCH_ENGINES);
 	assert.equal(plan.order[0], "google-webview");
 	assert.ok(SEARCH_ENGINES.every((id) => plan.enabled[id] === true));
-	assert.equal(plan.aiAnswer, true);
+	assert.equal(plan.aiAnswer, false); // lite page by default
 	assert.equal(plan.resolveLinks, true);
 	assert.equal(plan.resolveBudgetSec, 30);
 	assert.equal(plan.searchTimeoutSec, 40);
@@ -32,7 +32,7 @@ test("web search plan: junk in the file is repaired, missing engines appended", 
 	const plan = normalizeSearchPlan({
 		enabled: { "google-webview": false, "not-an-engine": true },
 		order: ["bing", "google-webview", "bing", 42],
-		aiAnswer: false,
+		aiAnswer: true,
 		resolveLinks: false,
 		resolveBudgetSec: 9999,
 		searchTimeoutSec: 1,
@@ -43,7 +43,7 @@ test("web search plan: junk in the file is repaired, missing engines appended", 
 	assert.equal(plan.enabled["google-webview"], false);
 	assert.equal(plan.enabled.bing, true);
 	assert.equal(plan.enabled["not-an-engine"], undefined);
-	assert.equal(plan.aiAnswer, false);
+	assert.equal(plan.aiAnswer, true);
 	assert.equal(plan.resolveLinks, false);
 	assert.equal(plan.resolveBudgetSec, 120); // clamped
 	assert.equal(plan.searchTimeoutSec, 10); // clamped up

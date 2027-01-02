@@ -34,7 +34,7 @@ export function defaultSearchPlan() {
 	const plan = {
 		enabled,
 		order: [...SEARCH_ENGINES],
-		aiAnswer: true,
+		aiAnswer: false,
 		resolveLinks: true,
 		resolveBudgetSec: DEFAULT_RESOLVE_BUDGET_SEC,
 	};

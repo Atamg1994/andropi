@@ -207,7 +207,7 @@ class _WebSearchScreenState extends State<WebSearchScreen> {
         bool hasKey(String? k) => k == 'tavily' ? hasTavily : k == 'brave' ? hasBrave : true;
         final googleOn = _enabled('google-webview');
         final anyKey = hasTavily || hasBrave;
-        final aiAnswer = plan?['aiAnswer'] != false;
+        final aiAnswer = plan?['aiAnswer'] == true;
         final resolveLinks = plan?['resolveLinks'] != false;
         final budget = ((plan?['resolveBudgetSec'] as num?)?.toInt() ?? 30).clamp(5, 90).toInt();
         return Scaffold(
@@ -286,7 +286,7 @@ class _WebSearchScreenState extends State<WebSearchScreen> {
                               title: 'Выдача Google',
                               subtitle: aiAnswer
                                   ? 'Полная с ИИ-ответом: AI Overview / «Ответ в режиме ИИ» печатается перед ссылками. Страница тяжелее и грузится дольше.'
-                                  : 'Упрощённая (gbv=1): лёгкая basic HTML-страница Google — быстрее, но без ИИ-ответа.',
+                                  : 'Упрощённая (gbv=1, по умолчанию): лёгкая basic HTML-страница Google — быстрее, но без ИИ-ответа.',
                             ),
                             Padding(
                               padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),

@@ -529,7 +529,7 @@ class _Request {
     this.resolveBudgetSec = 30,
     this.resolveLinkSec = 12,
     this.searchTimeoutSec = 40,
-    this.aiAnswer = true,
+    this.aiAnswer = false,
   });
 
   final int requestId;
@@ -568,7 +568,7 @@ class _Request {
       resolveBudgetSec: ((r['resolveBudgetSec'] as num?)?.toInt() ?? 30).clamp(5, 120).toInt(),
       resolveLinkSec: ((r['resolveLinkSec'] as num?)?.toInt() ?? 12).clamp(3, 60).toInt(),
       searchTimeoutSec: ((r['searchTimeoutSec'] as num?)?.toInt() ?? 40).clamp(10, 120).toInt(),
-      aiAnswer: r['aiAnswer'] != false,
+      aiAnswer: r['aiAnswer'] == true,
     );
   }
 }

@@ -84,7 +84,7 @@ async function googleWebView(
 	plan?: ReturnType<typeof defaultSearchPlan>,
 ): Promise<{ results: SearchResult[]; ai: string }> {
 	if (!d.webview) throw new Error("WebView bridge not available");
-	const wantAi = plan ? plan.aiAnswer !== false : true;
+	const wantAi = plan ? plan.aiAnswer === true : false;
 	const url = googleSearchUrl(q, d.lang, wantAi);
 	d.log(`webview: start url=${url}`);
 	const raw = await d.webview({
