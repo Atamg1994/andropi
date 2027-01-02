@@ -277,19 +277,39 @@ class _WebSearchScreenState extends State<WebSearchScreen> {
                           icon: const Icon(LucideIcons.keyRound, size: 16),
                           label: Text(anyKey ? 'Ключи Tavily и Brave — в Web & DNS' : 'Вписать ключи Tavily и Brave (Web & DNS)'),
                         ),
-                        const SectionLabel('Ответ ИИ и ссылки'),
+                        const SectionLabel('Выдача Google и ссылки'),
                         SettingsGroup(
                           children: [
                             SettingsRow(
                               icon: LucideIcons.sparkles,
                               color: const Color(0xFF4285F4),
-                              title: 'Ответ ИИ Google',
+                              title: 'Выдача Google',
                               subtitle: aiAnswer
-                                  ? 'Брать AI Overview / Ответ в режиме ИИ с полной страницы Google и печатать перед ссылками (иначе лёгкая версия без ИИ).'
-                                  : 'Выключено: Google отдаёт лёгкую basic HTML-страницу (gbv=1) без ИИ-ответа — быстрее.',
-                              trailing: Switch(
-                                value: aiAnswer,
-                                onChanged: (v) => _save({'aiAnswer': v}),
+                                  ? 'Полная с ИИ-ответом: AI Overview / «Ответ в режиме ИИ» печатается перед ссылками. Страница тяжелее и грузится дольше.'
+                                  : 'Упрощённая (gbv=1): лёгкая basic HTML-страница Google — быстрее, но без ИИ-ответа.',
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: _ModeOption(
+                                      label: 'Упрощённая',
+                                      hint: 'gbv=1, без ИИ',
+                                      selected: !aiAnswer,
+                                      onTap: () => aiAnswer ? _save({'aiAnswer': false}) : null,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: _ModeOption(
+                                      label: 'Полная с ИИ-ответом',
+                                      hint: 'AI Overview + ссылки',
+                                      selected: aiAnswer,
+                                      onTap: () => !aiAnswer ? _save({'aiAnswer': true}) : null,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
                             SettingsRow(
@@ -477,6 +497,58 @@ class _SliderRow extends StatelessWidget {
             onChangeEnd: (x) => onDone(x.round()),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _ModeOption extends StatelessWidget {
+  const _ModeOption({required this.label, required this.hint, required this.selected, this.onTap});
+  final String label;
+  final String hint;
+  final bool selected;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final text = Theme.of(context).textTheme;
+    return Material(
+      color: selected ? p.accent.withValues(alpha: 0.14) : p.surface,
+      borderRadius: BorderRadius.circular(14),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(14),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: selected ? p.accent : p.border, width: selected ? 1.5 : 1),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    selected ? LucideIcons.circleCheck : LucideIcons.circle,
+                    size: 16,
+                    color: selected ? p.accent : p.faint,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      label,
+                      style: text.titleSmall?.copyWith(color: selected ? p.accent : null),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 2),
+              Text(hint, style: text.bodySmall),
+            ],
+          ),
+        ),
       ),
     );
   }
