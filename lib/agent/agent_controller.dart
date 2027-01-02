@@ -78,7 +78,7 @@ class AgentController extends ChangeNotifier {
     notifyListeners();
     try {
       await client.start();
-      info = await client.call<Map<String, dynamic>>('hello');
+      info = await client.call<Map<String, dynamic>>('hello', {'webview': true});
       _applyState(info);
       await Future.wait([loadHistory(), refreshProviders()]);
       unawaited(integrations.refresh().then((_) => integrations.refreshProjects()).catchError((_) {}));

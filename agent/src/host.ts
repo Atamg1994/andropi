@@ -13,7 +13,7 @@
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,6 +30,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Checkpoints } from "./checkpoints.js";
 import { Compaction } from "./compaction.js";
+import { readSearchPlan, saveSearchPlan } from "./websearch_settings.mjs";
 import { Container, type Distro } from "./container.js";
 import { CUSTOM_APIS, CustomModels } from "./custom_models.js";
 import { installDohLookup } from "./dns.js";
@@ -151,6 +152,139 @@ let compactionReason: string | null = null;
 let compactionRun: Promise<void> | null = null;
 let compactionEnds = 0;
 
+// Web search through the app's in-app WebView (lib/ui/webview_search.dart).
+// The host asks, the app answers with a `webview_result` command, which is
+// handled directly in dispatch (not queued behind a running prompt).
+let nextWebViewId = 1;
+/** True once the app's `hello` says it has the in-app WebView search. */
+let appHasWebViewSearch = false;
+const pendingWebView = new Map<
+	number,
+	{
+		resolve: (v: string) => void;
+		reject: (e: Error) => void;
+		startedAt: number;
+		url: string;
+		timer?: ReturnType<typeof setTimeout>;
+		signal?: AbortSignal;
+		onAbort?: () => void;
+	}
+>();
+
+/** Strip session tokens that Google puts in URLs before writing them to the log. */
+function logSafe(text: string): string {
+	return text
+		.replace(/([?&](?:gsessionid|gs_lcrp|ved|ei|opi|usg)=)[^&\s]*/gi, "$1…")
+		.replace(/([?&](?:q|query)=)[^&\s]*/gi, "$1…");
+}
+
+function searchLog(line: string) {
+	line = logSafe(line);
+	const text = `${new Date().toISOString()} ${line}`;
+	log("websearch:", line);
+	try {
+		mkdirSync(join(stateDir, "logs"), { recursive: true });
+		appendFileSync(join(stateDir, "logs", "websearch.log"), `${text}\n`);
+	} catch {}
+}
+
+/** Cap the log file so it does not grow without bound. */
+function trimSearchLog() {
+	try {
+		const file = join(stateDir, "logs", "websearch.log");
+		if (existsSync(file) && readFileSync(file).length > 512 * 1024) writeFileSync(file, "");
+	} catch {}
+}
+
+function webViewSearch(request: { url: string; query: string; script: string; timeoutMs: number }, signal?: AbortSignal): Promise<string> {
+	trimSearchLog();
+	if (process.env.ANDROPI_NO_WEBVIEW === "1") {
+		searchLog(`webview: disabled by env, url=${request.url}`);
+		return Promise.reject(new Error("WebView search is disabled by ANDROPI_NO_WEBVIEW=1"));
+	}
+	if (!appHasWebViewSearch) {
+		searchLog(`webview: app did not announce WebView search, url=${request.url}`);
+		return Promise.reject(new Error("This app build has no in-app WebView search"));
+	}
+	const requestId = nextWebViewId++;
+	const timeoutMs = Math.min(Math.max(Number(request.timeoutMs) || 600000, 1000), 600000);
+	searchLog(`webview: request=${requestId} url=${request.url} timeoutMs=${timeoutMs}`);
+	return new Promise<string>((resolve, reject) => {
+		const done = () => {
+			const p = pendingWebView.get(requestId);
+			if (!p) return;
+			if (p.timer) clearTimeout(p.timer);
+			if (p.signal && p.onAbort) p.signal.removeEventListener("abort", p.onAbort);
+			pendingWebView.delete(requestId);
+		};
+		const timer = setTimeout(() => {
+			if (!pendingWebView.has(requestId)) return;
+			searchLog(`webview: request=${requestId} timeout after ${timeoutMs}ms`);
+			done();
+			send({ type: "webview_cancel", requestId });
+			reject(new Error(`Google via WebView timed out after ${Math.round(timeoutMs / 1000)} s`));
+		}, timeoutMs);
+		if (signal) {
+			if (signal.aborted) {
+				clearTimeout(timer);
+				reject(new Error("Search cancelled"));
+				return;
+			}
+			const onAbort = () => {
+				if (!pendingWebView.has(requestId)) return;
+				searchLog(`webview: request=${requestId} cancelled`);
+				done();
+				send({ type: "webview_cancel", requestId });
+				reject(new Error("Search cancelled"));
+			};
+			signal.addEventListener("abort", onAbort);
+			pendingWebView.set(requestId, {
+				resolve: (v) => {
+					done();
+					resolve(v);
+				},
+				reject: (e) => {
+					done();
+					reject(e);
+				},
+				startedAt: Date.now(),
+				url: request.url,
+				timer,
+				signal,
+				onAbort,
+			});
+		} else {
+			pendingWebView.set(requestId, {
+				resolve: (v) => {
+					done();
+					resolve(v);
+				},
+				reject: (e) => {
+					done();
+					reject(e);
+				},
+				startedAt: Date.now(),
+				url: request.url,
+				timer,
+			});
+		}
+		// Give whoever is waiting for user input (captcha/consent) enough time to act.
+		send({
+			type: "webview_request",
+			requestId,
+			url: request.url,
+			query: request.query,
+			script: request.script,
+			timeoutMs,
+			resolveLinks: request.resolveLinks !== false,
+			resolveBudgetSec: request.resolveBudgetSec,
+			resolveLinkSec: request.resolveLinkSec,
+			searchTimeoutSec: request.searchTimeoutSec,
+			aiAnswer: request.aiAnswer === true,
+		});
+	});
+}
+
 function state() {
 	const s = session!;
 	return {
@@ -192,7 +326,11 @@ async function buildSession(sessionManager: SessionManager, opts: { interactive:
 		// before extensions get a chance to register their tools, which hides every
 		// extension tool (subagent, ...) from the model. The exact active set is applied
 		// below, once the extensions have loaded.
-		customTools: [...webTools(() => integrations.searchKeys()), services.tool(), ...mcpTools] as any,
+		customTools: [
+			...webTools(() => integrations.searchKeys(), webViewSearch, searchLog, () => readSearchPlan(stateDir)),
+			services.tool(),
+			...mcpTools,
+		] as any,
 	});
 	// App tools + MCP + whatever the extensions registered.
 	const extensionTools = result.session.extensionRunner.getAllRegisteredTools().map((t) => t.definition.name);
@@ -1046,6 +1184,7 @@ async function handle(cmd: Command): Promise<unknown> {
 	const cwd = (cmd.dir as string | undefined) ?? s.sessionManager.getCwd();
 	switch (cmd.type) {
 		case "hello":
+			appHasWebViewSearch = cmd.webview === true;
 			return { version: VERSION, node: process.version, agentDir, workspace, tools: s.getActiveToolNames(), ...state() };
 		case "state":
 			return state();
@@ -1091,6 +1230,10 @@ async function handle(cmd: Command): Promise<unknown> {
 			startCompaction(instructions).catch(() => {});
 			return null;
 		}
+		case "websearch_get":
+			return readSearchPlan(stateDir);
+		case "websearch_save":
+			return saveSearchPlan(stateDir, cmd);
 		case "compaction_get":
 			return compaction.payload(await modelRuntime.getAvailable(), providerNames());
 		case "compaction_save":
@@ -1568,6 +1711,20 @@ async function dispatch(line: string) {
 		cmd = JSON.parse(line);
 	} catch (e) {
 		send({ type: "response", ok: false, error: `Bad JSON: ${(e as Error).message}` });
+		return;
+	}
+	// The app's reply to a `webview_request`: settled first, never queued behind a running prompt.
+	if (cmd.type === "webview_result") {
+		const requestId = Number(cmd.requestId);
+		const pending = pendingWebView.get(requestId);
+		if (!pending) {
+			send({ type: "response", id: cmd.id, ok: true, data: null });
+			return;
+		}
+		searchLog(`webview: result request=${requestId} ok=${cmd.error ? "false" : "true"} elapsedMs=${Date.now() - pending.startedAt}`);
+		if (typeof cmd.error === "string" && cmd.error) pending.reject(new Error(cmd.error));
+		else pending.resolve(typeof cmd.value === "string" ? cmd.value : JSON.stringify(cmd.value ?? null));
+		send({ type: "response", id: cmd.id, ok: true, data: null });
 		return;
 	}
 	try {

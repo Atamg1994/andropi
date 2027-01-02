@@ -26,6 +26,7 @@ import 'settings_screen.dart';
 import 'skills_screen.dart';
 import 'tasks_screen.dart';
 import 'theme.dart';
+import 'webview_search.dart';
 
 /// Opens the chat for the agent's current session.
 Future<void> openChat(
@@ -55,6 +56,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   final subs = <StreamSubscription<Object?>>[];
   AppLifecycleState lifecycle = AppLifecycleState.resumed;
   int approvalsSeen = 0;
+  WebViewSearchService? _webViewSearch;
 
   AgentController get agent => widget.agent;
   bool get _inBackground => lifecycle != AppLifecycleState.resumed;
@@ -65,6 +67,8 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     // The preview's «open in browser» button needs the bridge to Android.
     HtmlPreviewScreen.openExternal = (url) => agent.client.openUrl(url);
+    // web_search step 1 (Google) runs in the app's own hidden WebView; the host asks over the JSONL bridge.
+    _webViewSearch = WebViewSearchService(agent, () => mounted ? context : null)..start();
     final f = agent.features;
     subs
       ..add(agent.client.records.where((r) => r['type'] == 'launch').listen((_) => _takeLaunch()))
@@ -123,6 +127,8 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _webViewSearch?.dispose();
+    _webViewSearch = null;
     agent.features.removeListener(_onFeatures);
     for (final s in subs) {
       s.cancel();

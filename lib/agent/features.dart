@@ -486,6 +486,14 @@ class Features extends ChangeNotifier {
     ];
   }
 
+  // Web search settings ---------------------------------------------------------
+  /// Which search engines the agent uses, in which order, and whether Google's
+  /// `/goto` links are walked through the WebView.
+  Future<Map<String, dynamic>> webSearchGet() async => _m(await client.call<Map>('websearch_get'));
+
+  Future<Map<String, dynamic>> webSearchSave(Map<String, dynamic> patch) async =>
+      _m(await client.call<Map>('websearch_save', patch));
+
   // Context compaction ----------------------------------------------------------
   Future<CompactionSettings> compactionGet() async =>
       CompactionSettings.fromJson(_m(await client.call<Map>('compaction_get')));
