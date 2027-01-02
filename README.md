@@ -63,6 +63,9 @@ This fork (`Atamg1994/andropi`, branch `mod`) extends upstream AndroPI with loca
 - **Background services & Dispatcher.** A `service` tool so long-running commands (dev servers, bots, watchers) survive the turn, plus a **Dispatcher** screen in the chat menu to inspect logs and stop them.
 - **Floating bubble ("Keep in memory").** Compact overlay bubble with edge collapse and magnetic side snapping to keep the app from being unloaded when minimized.
 - **Chat & preview polish.** Per-chat unsent drafts saved locally (`drafts.json`), exact **Edit & resend** fork targeting, in-app preview browser navigation (back/forward/address bar/open in browser), and a **Preview** button on code blocks containing localhost/HTTP addresses.
+- **Context compaction.** Automatic and manual (`/compact`) context compression with per-model percentage settings, a global «Авто по умолчанию» slider (50–95 %), chat rows showing what was compacted, and a compaction log.
+- **Web search that works from the phone.** `web_search` opens Google in the app's own WebView (no keys needed), resolves Google's opaque `/goto?url=…` links into real addresses, reads Google's AI Overview / AI Mode answer and prints it before the links, and falls back to Tavily, Brave, Bing, DuckDuckGo, DDG Lite and Brave HTML (keys optional).
+  - **Web search settings** (Settings → Веб-поиск): enable/disable and reorder engines, presets («Как обычно», «Google не использовать», «Google в конце»), Google page mode — **Упрощённая** (`gbv=1`, default) or **Полная с ИИ-ответом** (AI Overview), `/goto` link resolution toggle + time budget, and timeouts (Google page, one `/goto` link, HTTP engine, `web_fetch`) with «Обычные» / «Мобильная сеть» presets. Stored in `~/.pi/agent/andropi/websearch.json`, applied to the next search without restarting.
 
 ## Build
 
